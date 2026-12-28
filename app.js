@@ -783,9 +783,15 @@ async function refreshChart() {
       };
     });
 
-    renderChart(labels, datasets);
     renderSummaryTable(labels, rawSeries);
+    try {
+      renderChart(labels, datasets);
+    } catch (err) {
+      console.error(err);
+      showStatus('Graf se nepodařilo vykreslit, pořadí najdete v tabulce. Zkuste obnovit stránku.');
+    }
   } catch (err) {
+    console.error(err);
     showStatus('Chyba při komunikaci se serverem.');
   }
 }

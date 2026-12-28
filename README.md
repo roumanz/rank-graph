@@ -23,6 +23,7 @@ Webová aplikace pro vizualizaci historického vývoje pořadí závodníků v o
 
 * `.github/workflows/deploy.yml` – automatické nasazení na hosting přes FTP po pushnutí do `main` (s vyloučením `config.php` na serveru).
 * `index.html`, `style.css`, `app.js` – frontend a vykreslování grafu.
+* `vendor/chart.js-4.4.3/` – knihovna Chart.js (MIT), uložená přímo v projektu, aby graf nezávisel na cizím serveru.
 * `api.php` – backend v PHP (akce `types`, `search`, `series`, stahování a parsování CSV, práce s MySQL přes PDO).
 * `database.sql` – SQL schéma databázových tabulek.
 * `config.example.php` – vzor konfigurace připojení k databázi (`config.php` není verzován a udržuje se přímo na serveru).
