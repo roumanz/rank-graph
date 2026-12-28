@@ -42,6 +42,8 @@ const state = {
   clubMembers: [],
   chart: null,
   searchTimer: null,
+  searchLoadId: 0,
+  chartLoadId: 0,
   activeDatasetIndex: null,
   lastLabels: [],
   lastRawSeries: [],
@@ -357,6 +359,7 @@ elBtnShareLink.addEventListener('click', async () => {
 // Vyhledávání závodníků podle jména nebo registračky
 elSearch.addEventListener('input', () => {
   clearTimeout(state.searchTimer);
+  const thisSearch = ++state.searchLoadId;
   const q = elSearch.value.trim();
   if (q.length < 2) {
     elSearchResults.classList.add('hidden');
@@ -367,6 +370,7 @@ elSearch.addEventListener('input', () => {
     try {
       const res = await fetch(`api.php?action=search&type_id=${encodeURIComponent(state.typeId)}&q=${encodeURIComponent(q)}`);
       const data = await res.json();
+      if (thisSearch !== state.searchLoadId || elSearch.value.trim() !== q) return;
       const list = data.athletes || [];
 
       if (list.length === 0) {
@@ -686,6 +690,7 @@ const rankLabelsPlugin = {
 
 // Vykreslení a aktualizace grafu
 async function refreshChart() {
+  const thisLoad = ++state.chartLoadId;
   syncUrlQuietly();
   state.activeDatasetIndex = null;
 
@@ -698,6 +703,7 @@ async function refreshChart() {
     const url = `api.php?action=series&type_id=${encodeURIComponent(state.typeId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&reg_nos=${encodeURIComponent(regNos)}`;
     const res = await fetch(url);
     const data = await res.json();
+    if (thisLoad !== state.chartLoadId) return;
 
     if (data.error) {
       showStatus(data.error);
@@ -797,6 +803,7 @@ async function refreshChart() {
       showStatus('Graf se nepodařilo vykreslit, pořadí najdete v tabulce. Zkuste obnovit stránku.');
     }
   } catch (err) {
+    if (thisLoad !== state.chartLoadId) return;
     console.error(err);
     showStatus('Chyba při komunikaci se serverem.');
   }
