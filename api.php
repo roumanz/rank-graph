@@ -142,35 +142,56 @@ function fetchCsvForGender(string $date, int $rankType, string $gender): array {
     return $rows;
 }
 
-function getMonthEndDates(string $from, string $to): array {
-    $minAllowed = new DateTime(MIN_RANKING_START_DATE);
-    $start = new DateTime(date('Y-m-01', strtotime($from)));
-    $end = new DateTime(date('Y-m-01', strtotime($to)));
-    $todayEnd = new DateTime(date('Y-m-t'));
+/**
+ * Data rankingů, které ORIS opravdu vydal, od nejstaršího. Export pro nevydané datum totiž
+ * bez varování vrátí ten nejnovější. Seznam se pamatuje 6 hodin, při výpadku ORISu platí starší.
+ */
+function publishedDates(int $typeId): array {
+    $cacheFile = sys_get_temp_dir() . '/rank-graph-' . md5(__DIR__) . '-' . $typeId . '.txt';
+    $cached = (string)@file_get_contents($cacheFile);
 
-    if ($start > $end) {
-        [$start, $end] = [$end, $start];
+    if ($cached === '' || time() - (int)@filemtime($cacheFile) > 21600) {
+        $ch = curl_init('https://oris.ceskyorientak.cz/Ranking?' . http_build_query([
+            'sport' => 1,
+            'gender' => 'M',
+            'ranktype' => $typeId,
+        ]));
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 3,
+            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_TIMEOUT => 15,
+            CURLOPT_USERAGENT => 'ORIS-Ranking-App/1.1',
+        ]);
+        $html = (string)curl_exec($ch);
+        curl_close($ch);
+
+        if (preg_match_all('/<option[^>]*value="(\d{4}-\d{2}-\d{2})"/i', $html, $found)) {
+            $cached = implode("\n", $found[1]);
+            @file_put_contents($cacheFile, $cached, LOCK_EX);
+        }
     }
 
-    if ($start < $minAllowed) {
-        $start = clone $minAllowed;
-    }
-
-    if ($end < $minAllowed) {
-        return [];
-    }
-
-    $endLastDay = new DateTime($end->format('Y-m-t'));
-    if ($endLastDay > $todayEnd) {
-        $endLastDay = $todayEnd;
-    }
-
-    $dates = [];
-    while ($start <= $endLastDay) {
-        $dates[] = $start->format('Y-m-t');
-        $start->modify('+1 month');
-    }
+    preg_match_all('/^\d{4}-\d{2}-\d{2}$/m', $cached, $dates);
+    $dates = array_filter($dates[0], fn($d) => $d >= MIN_RANKING_START_DATE);
+    sort($dates);
     return $dates;
+}
+
+/** Za každý měsíc v rozsahu poslední vydaný ranking. Měsíce, kdy žádný nevyšel, chybí. */
+function datesInRange(array $published, string $from, string $to): array {
+    $fromMonth = substr(min($from, $to), 0, 7);
+    $toMonth = substr(max($from, $to), 0, 7);
+
+    $byMonth = [];
+    foreach ($published as $date) {
+        $month = substr($date, 0, 7);
+        if ($month >= $fromMonth && $month <= $toMonth) {
+            $byMonth[$month] = $date;
+        }
+    }
+    return array_values($byMonth);
 }
 
 function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
@@ -179,12 +200,21 @@ function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
     }
 
     $placeholders = implode(',', array_fill(0, count($dates), '?'));
-    $stmt = $pdo->prepare("SELECT ranking_date FROM ranking_snapshots WHERE type_id = ? AND ranking_date IN ($placeholders)");
+    // Znovu se stahují prázdné měsíce a ty uložené dřív než 10 dní po datu rankingu, protože nemusely
+    // být konečné. Obnova probíhá nejvýš jednou za 12 hodin.
+    $stmt = $pdo->prepare("
+        SELECT ranking_date FROM ranking_snapshots
+        WHERE type_id = ? AND ranking_date IN ($placeholders)
+          AND rows_count > 0
+          AND (fetched_at >= ranking_date + INTERVAL 11 DAY OR fetched_at > NOW() - INTERVAL 12 HOUR)
+    ");
     $stmt->execute(array_merge([$typeId], $dates));
     $existing = array_column($stmt->fetchAll(), 'ranking_date');
 
     $missing = array_values(array_diff($dates, $existing));
     $synced = 0;
+
+    $delRows = $pdo->prepare('DELETE FROM rankings WHERE type_id = ? AND ranking_date = ?');
 
     $insRow = $pdo->prepare("
         INSERT INTO rankings (type_id, ranking_date, reg_no, name, club, gender, rank_pos)
@@ -199,7 +229,7 @@ function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
     $insSnap = $pdo->prepare("
         INSERT INTO ranking_snapshots (type_id, ranking_date, rows_count)
         VALUES (:type_id, :ranking_date, :rows_count)
-        ON DUPLICATE KEY UPDATE rows_count = VALUES(rows_count)
+        ON DUPLICATE KEY UPDATE rows_count = VALUES(rows_count), fetched_at = NOW()
     ");
 
     foreach ($missing as $date) {
@@ -208,43 +238,38 @@ function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
         }
 
         $rowsM = fetchCsvForGender($date, $typeId, 'M');
-        $rowsF = fetchCsvForGender($date, $typeId, 'F');
+        $rowsF = $rowsM ? fetchCsvForGender($date, $typeId, 'F') : [];
+        if (!$rowsM || !$rowsF) {
+            break; // ORIS neodpovídá, nic se neukládá a zkusí se to příště
+        }
         $all = array_merge($rowsM, $rowsF);
 
-        if (!empty($all)) {
-            $pdo->beginTransaction();
-            try {
-                foreach ($all as $r) {
-                    $insRow->execute([
-                        ':type_id' => $typeId,
-                        ':ranking_date' => $date,
-                        ':reg_no' => $r['reg_no'],
-                        ':name' => $r['name'],
-                        ':club' => $r['club'],
-                        ':gender' => $r['gender'],
-                        ':rank_pos' => $r['rank_pos'],
-                    ]);
-                }
-                $insSnap->execute([
+        $pdo->beginTransaction();
+        try {
+            $delRows->execute([$typeId, $date]);
+            foreach ($all as $r) {
+                $insRow->execute([
                     ':type_id' => $typeId,
                     ':ranking_date' => $date,
-                    ':rows_count' => count($all),
+                    ':reg_no' => $r['reg_no'],
+                    ':name' => $r['name'],
+                    ':club' => $r['club'],
+                    ':gender' => $r['gender'],
+                    ':rank_pos' => $r['rank_pos'],
                 ]);
-                $pdo->commit();
-            } catch (Throwable $e) {
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-                error_log('Sync transaction error: ' . $e->getMessage());
-                continue;
             }
-        } elseif ($date !== date('Y-m-t')) {
-            // U starších měsíců zapíšeme prázdný snapshot, u běžného měsíce necháme možnost zkusit znovu
             $insSnap->execute([
                 ':type_id' => $typeId,
                 ':ranking_date' => $date,
-                ':rows_count' => 0,
+                ':rows_count' => count($all),
             ]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log('Sync transaction error: ' . $e->getMessage());
+            continue;
         }
 
         $synced++;
@@ -281,7 +306,8 @@ if ($action === 'search') {
     $q = trim((string)($_GET['q'] ?? ''));
     $club = strtoupper(trim((string)($_GET['club'] ?? '')));
 
-    syncDates($pdo, $typeId, [date('Y-m-t')], 1);
+    $published = publishedDates($typeId);
+    syncDates($pdo, $typeId, array_slice($published, -1), 1);
 
     if ($club !== '') {
         if (!preg_match('/^[A-Z0-9]{2,6}$/', $club)) {
@@ -334,15 +360,16 @@ if ($action === 'top') {
     $limit = max(1, min(50, (int)($_GET['limit'] ?? 10)));
     $date = trim((string)($_GET['date'] ?? ''));
 
-    syncDates($pdo, $typeId, [date('Y-m-t')], 1);
+    $published = publishedDates($typeId);
+    syncDates($pdo, $typeId, array_slice($published, -1), 1);
 
     if ($date === '') {
         $stmtDate = $pdo->prepare("
             SELECT MAX(ranking_date) AS latest_date
             FROM rankings
-            WHERE type_id = :type_id AND gender = :gender AND rank_pos > 0
+            WHERE type_id = :type_id AND gender = :gender AND rank_pos > 0 AND ranking_date <= :newest
         ");
-        $stmtDate->execute([':type_id' => $typeId, ':gender' => $gender]);
+        $stmtDate->execute([':type_id' => $typeId, ':gender' => $gender, ':newest' => end($published) ?: date('Y-m-d')]);
         $date = (string)($stmtDate->fetchColumn() ?: date('Y-m-t'));
     } elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
         $date = date('Y-m-t');
@@ -395,7 +422,13 @@ if ($action === 'series') {
     ))));
     $regNos = array_slice($regNos, 0, 80);
 
-    $dates = getMonthEndDates($from, $to);
+    $published = publishedDates($typeId);
+    if (empty($published)) {
+        http_response_code(503);
+        echo json_encode(['error' => 'ORIS teď neodpovídá, zkuste to prosím později.']);
+        exit;
+    }
+    $dates = datesInRange($published, $from, $to);
     $newlySynced = syncDates($pdo, $typeId, $dates, 12);
 
     if (empty($regNos) || empty($dates)) {
