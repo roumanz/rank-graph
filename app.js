@@ -3,6 +3,12 @@ const COLORS = [
   '#0891b2', '#db2777', '#4f46e5', '#65a30d', '#ea580c'
 ];
 
+const CHART_FONT = '"Bricolage Grotesque", "Segoe UI", sans-serif';
+if (window.Chart) {
+  Chart.defaults.font.family = CHART_FONT;
+  Chart.defaults.color = '#141414';
+}
+
 const DASH_PATTERNS = [
   [],
   [6, 4],
@@ -240,7 +246,7 @@ function saveSelected() {
 function renderSelectedChips() {
   elSelectedChips.innerHTML = '';
   if (state.selectedAthletes.length === 0) {
-    elSelectedChips.innerHTML = '<span style="color:#9ca3af;font-size:0.85rem;">Zatím nikdo nevybrán – vyhledejte závodníka výše.</span>';
+    elSelectedChips.innerHTML = '<span class="note">Zatím nikdo nevybrán – vyhledejte závodníka výše.</span>';
     if (elBtnClearAllAthletes) elBtnClearAllAthletes.classList.add('hidden');
     return;
   }
@@ -369,7 +375,7 @@ elSearch.addEventListener('input', () => {
         elSearchResults.innerHTML = list.map(a => `
           <div class="dropdown-item" data-reg="${escapeHtml(a.reg_no)}" data-name="${escapeHtml(a.name)}">
             <span><strong>${escapeHtml(a.name)}</strong> (${escapeHtml(a.reg_no)})</span>
-            <span style="color:#6b7280;font-size:0.85rem;">nejlépe ${escapeHtml(a.best_rank)}.</span>
+            <span class="note">nejlépe ${escapeHtml(a.best_rank)}.</span>
           </div>
         `).join('');
 
@@ -662,8 +668,8 @@ const rankLabelsPlugin = {
 
         ctx.save();
         ctx.font = isActive
-          ? 'bold 11px system-ui, -apple-system, sans-serif'
-          : '600 10px system-ui, -apple-system, sans-serif';
+          ? `bold 11px ${CHART_FONT}`
+          : `600 10px ${CHART_FONT}`;
         ctx.fillStyle = ds._baseColor || '#1f2937';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';

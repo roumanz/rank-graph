@@ -3,22 +3,35 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ORIS Ranking Tracker – Vývoj pořadí</title>
-  <link rel="stylesheet" href="style.css">
+  <title>Vývoj rankingu v orientačním běhu</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400..800&amp;display=swap">
+  <link rel="stylesheet" href="style.css?v=3">
   <script src="vendor/chart.js-4.4.3/chart.umd.js"></script>
 </head>
 <body>
-  <div class="container">
-    <header style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+  <nav class="o-tools" aria-label="Nástroje">
+    <a class="znacka" href="https://o-tools.rouman.eu/">O-Tools</a>
+    <a href="https://o-tools.rouman.eu/omapy/">Embarga a mapy</a>
+    <a href="https://o-tools.rouman.eu/ranking/">Ranking přihlášených</a>
+    <a href="https://rankst.rouman.eu/" aria-current="page">Vývoj rankingu</a>
+    <a class="vpravo" href="https://mapy.rouman.eu/">Mapový archiv</a>
+    <a href="https://www.rouman.eu/">Blog</a>
+  </nav>
+  <header>
+    <div class="container">
       <div>
-        <h1>Vývoj pořadí v ORIS rankingu</h1>
-        <p class="subtitle">Porovnání vývoje umístění závodníků v čase (data se kešují v lokální databázi)</p>
+        <h1>Vývoj rankingu</h1>
+        <p class="subtitle">Pořadí závodníků v rankingu ORIS měsíc po měsíci</p>
       </div>
-      <div class="share-actions" style="display:flex;align-items:center;gap:8px;padding-top:4px;">
-        <span id="shareFeedback" style="font-size:0.85rem;color:#059669;"></span>
+      <div class="share-actions">
+        <span id="shareFeedback" role="status"></span>
         <button type="button" id="btnShareLink" class="btn-secondary">Sdílet odkaz</button>
       </div>
-    </header>
+    </div>
+  </header>
+
+  <main class="container">
 
     <section class="controls-card">
       <div class="control-row">
@@ -32,7 +45,7 @@
 
         <!-- Období -->
         <div class="control-group">
-          <label>Období</label>
+          <span class="label">Období</span>
           <div class="period-toggle">
             <button type="button" id="btnLastYear" class="btn-toggle active">Poslední rok</button>
             <button type="button" id="btnCustomRange" class="btn-toggle">Vlastní Od – Do</button>
@@ -50,8 +63,6 @@
           </div>
         </div>
       </div>
-
-      <hr class="divider">
 
       <!-- Výběr závodníků -->
       <div class="control-row">
@@ -72,19 +83,17 @@
         </div>
       </div>
 
-      <hr class="divider">
-
       <!-- Rychlý výběr TOP 10 podle pohlaví -->
-      <div class="control-row" style="align-items:flex-end;gap:12px;flex-wrap:wrap;">
+      <div class="control-row">
         <div class="control-group">
-          <label>Porovnat TOP 10 žebříčku</label>
+          <span class="label">Porovnat TOP 10 žebříčku</span>
           <div class="period-toggle" id="topGenderToggle">
             <button type="button" id="btnGenderM" class="btn-toggle active" data-gender="M">Muži</button>
             <button type="button" id="btnGenderF" class="btn-toggle" data-gender="F">Ženy</button>
           </div>
         </div>
 
-        <div class="control-group" style="flex-direction:row;gap:8px;align-items:center;">
+        <div class="control-group buttons">
           <button type="button" id="btnLoadTop10" class="btn-secondary">Načíst TOP 10</button>
           <button type="button" id="btnAddTop10" class="btn-link">Přidat ke stávajícím</button>
         </div>
@@ -94,7 +103,7 @@
       <div id="clubMembersBox" class="club-members hidden">
         <div class="club-members-header">
           <strong id="clubMembersTitle">Členové oddílu</strong>
-          <div style="display:flex;align-items:center;gap:12px;">
+          <div class="club-actions">
             <button type="button" id="btnAddAllClub" class="btn-link">Přidat všechny</button>
             <button type="button" id="btnClearClub" class="btn-link">Odebrat všechny</button>
             <button type="button" id="btnCloseClub" class="btn-link">Zavřít seznam</button>
@@ -124,8 +133,8 @@
     <!-- Tabulka přehledu všech vybraných závodníků -->
     <section class="chart-card" id="summaryTableCard">
       <div class="table-header">
-        <strong>Přehled umístění v jednotlivých měsících</strong>
-        <span style="color:var(--muted);font-size:0.85rem;">Najetím na řádek nebo linii zvýrazníte závodníka</span>
+        <h2>Umístění po měsících</h2>
+        <span class="note">Najetím na řádek nebo linii zvýrazníte závodníka</span>
       </div>
       <div class="table-responsive">
         <table id="rankingSummaryTable" class="summary-table">
@@ -134,8 +143,8 @@
         </table>
       </div>
     </section>
-  </div>
+  </main>
 
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
