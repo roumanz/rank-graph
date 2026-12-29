@@ -71,7 +71,8 @@ function showStatus(msg) {
 }
 
 async function api(params) {
-  const res = await fetch(`api.php?${new URLSearchParams(params)}`);
+  // Mezipaměť hostingu umí vracet i hodinu staré odpovědi, proto je každá adresa jiná.
+  const res = await fetch(`api.php?${new URLSearchParams({ ...params, _: Date.now() })}`);
   return res.json();
 }
 
