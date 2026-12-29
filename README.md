@@ -7,9 +7,10 @@ Webová aplikace pro vizualizaci historického vývoje pořadí závodníků v o
 ## Hlavní funkce
 
 * **Výběr typu rankingu:** lesní ranking (`ranktype=2`) a sprintový ranking (`ranktype=8`), načítané přes ORIS API (`getRankingTypes&sport=1`).
-* **Volba období:** předvolba *Poslední rok* nebo vlastní rozsah *Od – Do* po jednotlivých měsících.
+* **Volba období:** předvolby *Poslední rok* a *Od března 2025* nebo vlastní rozsah *Od – Do* po jednotlivých měsících.
 * **Vyhledávání závodníků a oddílů:** našeptávač podle jména nebo registračního čísla (např. `TZL8808`) a rychlé načtení členů oddílu podle zkratky (např. `TZL`).
-* **Interaktivní graf (Chart.js):** obrácená osa Y (1. místo nahoře), rovné spojnice mezi měsíčními uzávěrkami, rozlišení překrývajících se umístění ve stejném měsíci při zachování přesného pořadí v tooltipu.
+* **Interaktivní graf (Chart.js):** 1. místo nahoře, logaritmická osa (čelo i stovky míst v jednom grafu), jména přímo u čar, zvýraznění závodníka najetím nebo klepnutím, u smíšeného výběru filtr muži / ženy.
+* **Tabulka:** aktuální pořadí, změna za zvolené období a pořadí po měsících, s řazením.
 * **Sdílení situace přes URL:** stav zvoleného rankingu, období i vybraných závodníků se ukládá do parametrů URL pro snadné sdílení odkazu.
 
 ## Jak fungují data z ORISu

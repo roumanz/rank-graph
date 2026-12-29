@@ -1,83 +1,59 @@
-const COLORS = [
-  '#d97706', '#2563eb', '#059669', '#dc2626', '#7c3aed',
-  '#0891b2', '#db2777', '#4f46e5', '#65a30d', '#ea580c'
-];
-
+// Osm barev, které jdou od sebe rozeznat i při barvosleposti. Další závodníci jsou šedí
+// a barvu dostanou, až se nějaká uvolní.
+const COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+const GRAY = '#a3a39d';
+const INK = '#141414';
+const MUTED = '#5c5c5c';
+const GRID = '#e7e7e4';
 const CHART_FONT = '"Bricolage Grotesque", "Segoe UI", sans-serif';
-if (window.Chart) {
-  Chart.defaults.font.family = CHART_FONT;
-  Chart.defaults.color = '#141414';
-}
-
-const DASH_PATTERNS = [
-  [],
-  [6, 4],
-  [2, 3],
-  [10, 4, 2, 4],
-  [8, 3, 2, 3, 2, 3]
-];
 
 const MIN_RANKING_MONTH = '2025-03';
+const MAX_ATHLETES = 80; // víc jich server najednou nevrátí
+const MONTHS = ['led', 'úno', 'bře', 'dub', 'kvě', 'čvn', 'čvc', 'srp', 'zář', 'říj', 'lis', 'pro'];
+const MONTHS_LONG = ['leden', 'únor', 'březen', 'duben', 'květen', 'červen', 'červenec', 'srpen', 'září', 'říjen', 'listopad', 'prosinec'];
 
-function clampMonthToMin(val) {
-  if (!val) return MIN_RANKING_MONTH;
-  return val < MIN_RANKING_MONTH ? MIN_RANKING_MONTH : val;
+if (window.Chart) {
+  Chart.defaults.font.family = CHART_FONT;
+  Chart.defaults.color = MUTED;
 }
 
-function loadSavedAthletes() {
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  typeId: null,
+  period: 'lastYear', // 'lastYear' | 'all' | 'custom'
+  gender: 'A', // co je v grafu, když jsou vybraní muži i ženy: 'A' | 'M' | 'F'
+  athletes: loadSaved(), // { reg_no, name, slot }
+  clubMembers: [],
+  months: [],
+  series: [],
+  sort: { key: 'now', dir: 1 },
+  hovered: null,
+  pinned: null,
+  chart: null,
+  searchTimer: null,
+  searchLoadId: 0,
+  chartLoadId: 0,
+};
+
+/* ---------- Pomocné funkce ---------- */
+
+function loadSaved() {
   try {
-    const raw = localStorage.getItem('oris_selected_athletes');
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(localStorage.getItem('oris_selected_athletes') || '[]');
+    return Array.isArray(parsed) ? parsed.filter((a) => a && a.reg_no) : [];
   } catch (_) {
     return [];
   }
 }
 
-const state = {
-  typeId: null,
-  periodMode: 'lastYear', // 'lastYear' | 'custom'
-  topGender: 'M', // 'M' | 'F'
-  selectedAthletes: loadSavedAthletes(),
-  clubMembers: [],
-  chart: null,
-  searchTimer: null,
-  searchLoadId: 0,
-  chartLoadId: 0,
-  activeDatasetIndex: null,
-  lastLabels: [],
-  lastRawSeries: [],
-};
-
-// DOM prvky
-const elType = document.getElementById('rankingType');
-const elBtnLastYear = document.getElementById('btnLastYear');
-const elBtnCustom = document.getElementById('btnCustomRange');
-const elCustomBox = document.getElementById('customDatesBox');
-const elDateFrom = document.getElementById('dateFrom');
-const elDateTo = document.getElementById('dateTo');
-const elSearch = document.getElementById('athleteSearch');
-const elSearchResults = document.getElementById('searchResults');
-const elClubCode = document.getElementById('clubCode');
-const elBtnLoadClub = document.getElementById('btnLoadClub');
-const elClubBox = document.getElementById('clubMembersBox');
-const elClubTitle = document.getElementById('clubMembersTitle');
-const elClubList = document.getElementById('clubMembersList');
-const elBtnCloseClub = document.getElementById('btnCloseClub');
-const elBtnAddAllClub = document.getElementById('btnAddAllClub');
-const elBtnClearClub = document.getElementById('btnClearClub');
-const elBtnGenderM = document.getElementById('btnGenderM');
-const elBtnGenderF = document.getElementById('btnGenderF');
-const elBtnLoadTop10 = document.getElementById('btnLoadTop10');
-const elBtnAddTop10 = document.getElementById('btnAddTop10');
-const elSelectedChips = document.getElementById('selectedAthletes');
-const elBtnClearAllAthletes = document.getElementById('btnClearAllAthletes');
-const elStatus = document.getElementById('statusBar');
-const elBtnShareLink = document.getElementById('btnShareLink');
-const elShareFeedback = document.getElementById('shareFeedback');
-const elSummaryCard = document.getElementById('summaryTableCard');
-const elSummaryThead = document.querySelector('#rankingSummaryTable thead');
-const elSummaryTbody = document.querySelector('#rankingSummaryTable tbody');
+function save() {
+  try {
+    localStorage.setItem('oris_selected_athletes', JSON.stringify(state.athletes));
+  } catch (_) {
+    // Úložiště nemusí být k dispozici (např. privátní režim).
+  }
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -89,818 +65,705 @@ function escapeHtml(str) {
 }
 
 function showStatus(msg) {
-  if (!msg) {
-    elStatus.classList.add('hidden');
-    return;
-  }
-  elStatus.textContent = msg;
-  elStatus.classList.remove('hidden');
+  $('statusBar').textContent = msg || '';
+  $('statusBar').classList.toggle('hidden', !msg);
 }
 
-function getPeriodRange() {
+async function api(params) {
+  const res = await fetch(`api.php?${new URLSearchParams(params)}`);
+  return res.json();
+}
+
+const monthNow = () => {
   const now = new Date();
-  const toStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+const monthYearAgo = () => `${Number(monthNow().slice(0, 4)) - 1}${monthNow().slice(4)}`;
+const clampMonth = (m) => (!m || m < MIN_RANKING_MONTH ? MIN_RANKING_MONTH : m);
+const monthShort = (m) => MONTHS[Number(m.slice(5, 7)) - 1];
+const monthLong = (m) => `${MONTHS_LONG[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
-  if (state.periodMode === 'lastYear') {
-    const past = new Date(now.getFullYear() - 1, now.getMonth(), 1);
-    const rawFrom = `${past.getFullYear()}-${String(past.getMonth() + 1).padStart(2, '0')}`;
-    const fromStr = `${clampMonthToMin(rawFrom)}-01`;
-    return { from: fromStr, to: toStr };
-  }
+/** Registračka je oddíl, ročník a pořadové číslo, které mají ženy od 50 výš. */
+const genderOf = (regNo) => (Number(regNo.slice(-2)) >= 50 ? 'F' : 'M');
 
-  const fromMonth = clampMonthToMin(elDateFrom.value);
-  const toMonth = elDateTo.value ? clampMonthToMin(elDateTo.value) : toStr.slice(0, 7);
-  return {
-    from: `${fromMonth}-01`,
-    to: `${toMonth}-01`,
-  };
+/** „Tobias Pekárek“ → „T. Pekárek“ */
+function shortName(name) {
+  const parts = name.split(' ');
+  return parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(' ')}` : name;
 }
 
-function initDefaultDates() {
-  const now = new Date();
-  const past = new Date(now.getFullYear() - 1, now.getMonth(), 1);
-  const defaultTo = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const defaultFrom = clampMonthToMin(`${past.getFullYear()}-${String(past.getMonth() + 1).padStart(2, '0')}`);
+const colorOf = (athlete) => COLORS[athlete.slot] ?? GRAY;
 
-  elDateFrom.min = MIN_RANKING_MONTH;
-  elDateTo.min = MIN_RANKING_MONTH;
-  elDateFrom.value = defaultFrom;
-  elDateTo.value = defaultTo;
-}
-
-function applyUrlStateBeforeTypes() {
-  const params = new URLSearchParams(window.location.search);
-
-  const period = params.get('period');
-  if (period === 'custom') {
-    state.periodMode = 'custom';
-    elBtnCustom.classList.add('active');
-    elBtnLastYear.classList.remove('active');
-    elCustomBox.classList.remove('hidden');
-  } else if (period === 'lastYear') {
-    state.periodMode = 'lastYear';
-    elBtnLastYear.classList.add('active');
-    elBtnCustom.classList.remove('active');
-    elCustomBox.classList.add('hidden');
-  }
-
-  const fromParam = params.get('from');
-  const toParam = params.get('to');
-  if (fromParam && /^\d{4}-\d{2}/.test(fromParam)) {
-    elDateFrom.value = clampMonthToMin(fromParam.slice(0, 7));
-    if (!period) {
-      state.periodMode = 'custom';
-      elBtnCustom.classList.add('active');
-      elBtnLastYear.classList.remove('active');
-      elCustomBox.classList.remove('hidden');
-    }
-  }
-  if (toParam && /^\d{4}-\d{2}/.test(toParam)) {
-    elDateTo.value = clampMonthToMin(toParam.slice(0, 7));
-    if (!period) {
-      state.periodMode = 'custom';
-      elBtnCustom.classList.add('active');
-      elBtnLastYear.classList.remove('active');
-      elCustomBox.classList.remove('hidden');
-    }
-  }
-
-  if (elDateFrom.value && elDateTo.value && elDateFrom.value > elDateTo.value) {
-    elDateTo.value = elDateFrom.value;
-  }
-
-  const regsParam = params.get('regs');
-  if (regsParam !== null) {
-    const regs = regsParam
-      .split(',')
-      .map(r => r.trim().toUpperCase())
-      .filter(Boolean);
-
-    state.selectedAthletes = regs.map(reg => {
-      const existing = state.selectedAthletes.find(a => a.reg_no === reg);
-      return existing || { reg_no: reg, name: reg };
-    });
-    saveSelected();
-  }
-}
-
-function buildShareUrl() {
-  const params = new URLSearchParams();
-  if (state.typeId) {
-    params.set('type', String(state.typeId));
-  }
-  params.set('period', state.periodMode);
-  if (state.periodMode === 'custom') {
-    if (elDateFrom.value) params.set('from', clampMonthToMin(elDateFrom.value));
-    if (elDateTo.value) params.set('to', clampMonthToMin(elDateTo.value));
-  }
-  const regs = state.selectedAthletes.map(a => a.reg_no);
-  if (regs.length > 0) {
-    params.set('regs', regs.join(','));
-  }
-  const url = new URL(window.location.href);
-  url.search = params.toString();
-  return url.toString();
-}
-
-function syncUrlQuietly() {
-  const shareUrl = buildShareUrl();
-  window.history.replaceState(null, '', shareUrl);
-}
-
-async function loadRankingTypes() {
-  const params = new URLSearchParams(window.location.search);
-  const urlType = params.get('type');
-
-  try {
-    const res = await fetch('api.php?action=types');
-    const data = await res.json();
-    if (!data.types || data.types.length === 0) {
-      elType.innerHTML = '<option value="1">Ranking OB (výchozí)</option>';
-      state.typeId = urlType || '1';
-      return;
-    }
-
-    elType.innerHTML = data.types
-      .map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`)
-      .join('');
-
-    const matched = urlType && data.types.some(t => String(t.id) === String(urlType));
-    state.typeId = matched ? String(urlType) : String(data.types[0].id);
-    elType.value = state.typeId;
-  } catch (err) {
-    showStatus('Nepodařilo se načíst typy rankingů.');
-  }
-}
-
-function saveSelected() {
-  try {
-    if (state.selectedAthletes.length === 0) {
-      localStorage.removeItem('oris_selected_athletes');
-    } else {
-      localStorage.setItem('oris_selected_athletes', JSON.stringify(state.selectedAthletes));
-    }
-  } catch (_) {
-    // Ignorovat chyby úložiště (např. privátní režim)
-  }
-}
-
-function renderSelectedChips() {
-  elSelectedChips.innerHTML = '';
-  if (state.selectedAthletes.length === 0) {
-    elSelectedChips.innerHTML = '<span class="note">Zatím nikdo nevybrán – vyhledejte závodníka výše.</span>';
-    if (elBtnClearAllAthletes) elBtnClearAllAthletes.classList.add('hidden');
-    return;
-  }
-
-  if (elBtnClearAllAthletes) elBtnClearAllAthletes.classList.remove('hidden');
-
-  state.selectedAthletes.forEach((athlete, idx) => {
-    const color = COLORS[idx % COLORS.length];
-    const chip = document.createElement('span');
-    chip.className = 'chip';
-    chip.style.backgroundColor = color;
-    chip.innerHTML = `
-      <span>${escapeHtml(athlete.name)} (${escapeHtml(athlete.reg_no)})</span>
-      <button type="button" title="Odebrat">&times;</button>
-    `;
-    chip.querySelector('button').addEventListener('click', () => {
-      removeAthlete(athlete.reg_no);
-    });
-    elSelectedChips.appendChild(chip);
+/** Barva patří závodníkovi: kdo ji má, tomu zůstane, i když někdo jiný ubude. */
+function assignColors() {
+  const used = new Set();
+  state.athletes.forEach((a) => {
+    if (COLORS[a.slot] && !used.has(a.slot)) used.add(a.slot);
+    else a.slot = null;
+  });
+  state.athletes.forEach((a) => {
+    if (a.slot !== null) return;
+    const free = COLORS.findIndex((_, i) => !used.has(i));
+    if (free === -1) return;
+    a.slot = free;
+    used.add(free);
   });
 }
 
-function toggleAthlete(athlete) {
-  const exists = state.selectedAthletes.some(a => a.reg_no === athlete.reg_no);
-  if (exists) {
-    removeAthlete(athlete.reg_no);
-  } else {
-    state.selectedAthletes.push(athlete);
-    saveSelected();
-    renderSelectedChips();
-    updateClubPillsState();
-    refreshChart();
+/* ---------- Výběr závodníků ---------- */
+
+const isSelected = (regNo) => state.athletes.some((a) => a.reg_no === regNo);
+
+function setAthletes(list) {
+  state.athletes = list.slice(0, MAX_ATHLETES);
+  if (!isSelected(state.pinned)) state.pinned = null;
+  state.hovered = null;
+  assignColors();
+  save();
+  updateClubPills();
+  refresh();
+  if (list.length > MAX_ATHLETES) {
+    $('limitNote').textContent = `Najednou jde zobrazit nejvýš ${MAX_ATHLETES} závodníků, zbytek jsem vynechal.`;
   }
+  $('limitNote').classList.toggle('hidden', list.length <= MAX_ATHLETES);
 }
 
-function addAthletesBulk(list) {
-  if (!Array.isArray(list) || !list.length) return false;
-  const existingRegs = new Set(state.selectedAthletes.map(a => a.reg_no));
-  let added = false;
-
-  list.forEach(a => {
-    if (a?.reg_no && !existingRegs.has(a.reg_no)) {
-      state.selectedAthletes.push({
-        reg_no: a.reg_no,
-        name: a.name || a.reg_no,
-      });
-      existingRegs.add(a.reg_no);
-      added = true;
-    }
-  });
-
-  if (added) {
-    saveSelected();
-    renderSelectedChips();
-    updateClubPillsState();
-    refreshChart();
-  }
-  return added;
+function addAthletes(list) {
+  const fresh = list.filter((a) => a.reg_no && !isSelected(a.reg_no))
+    .map((a) => ({ reg_no: a.reg_no, name: a.name || a.reg_no }));
+  if (fresh.length) setAthletes([...state.athletes, ...fresh]);
 }
 
-function removeAthlete(regNo) {
-  state.selectedAthletes = state.selectedAthletes.filter(a => a.reg_no !== regNo);
-  saveSelected();
-  renderSelectedChips();
-  updateClubPillsState();
-  refreshChart();
+function removeAthletes(regNos) {
+  const gone = new Set(regNos);
+  setAthletes(state.athletes.filter((a) => !gone.has(a.reg_no)));
 }
 
-function clearAllAthletes() {
-  if (!state.selectedAthletes.length) return;
-  state.selectedAthletes = [];
-  saveSelected();
-  renderSelectedChips();
-  updateClubPillsState();
-  refreshChart();
+/* Vyhledávání */
+
+function closeSearch() {
+  $('searchResults').classList.add('hidden');
 }
 
-if (elBtnClearAllAthletes) {
-  elBtnClearAllAthletes.addEventListener('click', clearAllAthletes);
+function pickFromSearch(item) {
+  addAthletes([{ reg_no: item.dataset.reg, name: item.dataset.name }]);
+  state.pinned = item.dataset.reg; // nově přidaný je hned vidět
+  $('athleteSearch').value = '';
+  $('athleteSearch').focus();
+  closeSearch();
+  highlight();
 }
 
-function updateClubPillsState() {
-  const pills = elClubList.querySelectorAll('.member-pill');
-  pills.forEach(pill => {
-    const reg = pill.dataset.regNo;
-    const isSel = state.selectedAthletes.some(a => a.reg_no === reg);
-    pill.classList.toggle('selected', isSel);
-  });
-}
-
-// Sdílení odkazu
-elBtnShareLink.addEventListener('click', async () => {
-  const shareUrl = buildShareUrl();
-  window.history.replaceState(null, '', shareUrl);
-
-  try {
-    await navigator.clipboard.writeText(shareUrl);
-    elShareFeedback.textContent = 'Odkaz zkopírován';
-  } catch (_) {
-    window.prompt('Zkopírujte odkaz pro sdílení:', shareUrl);
-    elShareFeedback.textContent = 'Odkaz připraven';
-  }
-  setTimeout(() => {
-    elShareFeedback.textContent = '';
-  }, 3000);
-});
-
-// Vyhledávání závodníků podle jména nebo registračky
-elSearch.addEventListener('input', () => {
+$('athleteSearch').addEventListener('input', () => {
   clearTimeout(state.searchTimer);
   const thisSearch = ++state.searchLoadId;
-  const q = elSearch.value.trim();
+  const q = $('athleteSearch').value.trim();
   if (q.length < 2) {
-    elSearchResults.classList.add('hidden');
+    closeSearch();
     return;
   }
-
   state.searchTimer = setTimeout(async () => {
     try {
-      const res = await fetch(`api.php?action=search&type_id=${encodeURIComponent(state.typeId)}&q=${encodeURIComponent(q)}`);
-      const data = await res.json();
-      if (thisSearch !== state.searchLoadId || elSearch.value.trim() !== q) return;
-      const list = data.athletes || [];
-
-      if (list.length === 0) {
-        elSearchResults.innerHTML = '<div class="dropdown-item">Nenalezen žádný závodník</div>';
-      } else {
-        elSearchResults.innerHTML = list.map(a => `
-          <div class="dropdown-item" data-reg="${escapeHtml(a.reg_no)}" data-name="${escapeHtml(a.name)}">
-            <span><strong>${escapeHtml(a.name)}</strong> (${escapeHtml(a.reg_no)})</span>
-            <span class="note">nejlépe ${escapeHtml(a.best_rank)}.</span>
-          </div>
-        `).join('');
-
-        elSearchResults.querySelectorAll('.dropdown-item[data-reg]').forEach(item => {
-          item.addEventListener('click', () => {
-            toggleAthlete({
-              reg_no: item.dataset.reg,
-              name: item.dataset.name,
-            });
-            elSearch.value = '';
-            elSearchResults.classList.add('hidden');
-          });
-        });
-      }
-      elSearchResults.classList.remove('hidden');
+      const { athletes = [] } = await api({ action: 'search', type_id: state.typeId, q });
+      if (thisSearch !== state.searchLoadId) return;
+      $('searchResults').innerHTML = athletes.length
+        ? athletes.map((a) => `
+          <button type="button" class="dropdown-item" data-reg="${escapeHtml(a.reg_no)}" data-name="${escapeHtml(a.name)}">
+            <span><strong>${escapeHtml(a.name)}</strong> ${escapeHtml(a.reg_no)}</span>
+            <span class="note">${isSelected(a.reg_no) ? 'už je v grafu' : `nejlépe ${escapeHtml(a.best_rank)}.`}</span>
+          </button>`).join('')
+        : '<p class="dropdown-empty">V tomhle rankingu nikdo takový není.</p>';
+      $('searchResults').classList.remove('hidden');
     } catch (_) {
-      elSearchResults.classList.add('hidden');
+      closeSearch();
     }
   }, 250);
 });
 
+$('searchResults').addEventListener('click', (e) => {
+  const item = e.target.closest('[data-reg]');
+  if (item) pickFromSearch(item);
+});
+
+document.querySelector('.search-wrapper').addEventListener('keydown', (e) => {
+  const items = [...$('searchResults').querySelectorAll('[data-reg]')];
+  if (e.key === 'Escape') closeSearch();
+  if ($('searchResults').classList.contains('hidden') || !items.length) return;
+  const at = items.indexOf(document.activeElement);
+  if (e.key === 'Enter' && at === -1) {
+    e.preventDefault();
+    pickFromSearch(items[0]);
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    items[Math.min(at + 1, items.length - 1)].focus();
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (at <= 0) $('athleteSearch').focus();
+    else items[at - 1].focus();
+  }
+});
+
 document.addEventListener('click', (e) => {
-  if (!e.target.closest('.search-wrapper')) {
-    elSearchResults.classList.add('hidden');
-  }
+  if (!e.target.closest('.search-wrapper')) closeSearch();
 });
 
-// Načtení členů oddílu
-elBtnLoadClub.addEventListener('click', async () => {
-  const club = elClubCode.value.trim().toUpperCase();
-  if (!club) return;
+/* Oddíl */
 
-  showStatus(`Načítám členy oddílu ${club}…`);
-  try {
-    const res = await fetch(`api.php?action=search&type_id=${encodeURIComponent(state.typeId)}&club=${encodeURIComponent(club)}`);
-    const data = await res.json();
-    showStatus('');
-
-    const list = data.athletes || [];
-    state.clubMembers = list;
-    elClubTitle.textContent = `Členové oddílu ${club} (${list.length})`;
-    elClubList.innerHTML = '';
-
-    if (list.length === 0) {
-      elClubList.innerHTML = '<span>Pro tento oddíl nebyli v rankingu nalezeni žádní závodníci.</span>';
-    } else {
-      list.forEach(a => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'member-pill';
-        btn.dataset.regNo = a.reg_no;
-        btn.textContent = `${a.name} (${a.reg_no})`;
-        if (state.selectedAthletes.some(s => s.reg_no === a.reg_no)) {
-          btn.classList.add('selected');
-        }
-        btn.addEventListener('click', () => {
-          toggleAthlete({ reg_no: a.reg_no, name: a.name });
-        });
-        elClubList.appendChild(btn);
-      });
-    }
-    elClubBox.classList.remove('hidden');
-  } catch (_) {
-    showStatus('Nepodařilo se načíst členy oddílu.');
-  }
-});
-
-elBtnCloseClub.addEventListener('click', () => {
-  elClubBox.classList.add('hidden');
-});
-
-elBtnAddAllClub.addEventListener('click', () => {
-  addAthletesBulk(state.clubMembers);
-});
-
-elBtnClearClub.addEventListener('click', () => {
-  if (!state.clubMembers.length) return;
-
-  const clubRegs = new Set(state.clubMembers.map(a => a.reg_no));
-  const beforeCount = state.selectedAthletes.length;
-  state.selectedAthletes = state.selectedAthletes.filter(a => !clubRegs.has(a.reg_no));
-
-  if (state.selectedAthletes.length !== beforeCount) {
-    saveSelected();
-    renderSelectedChips();
-    updateClubPillsState();
-    refreshChart();
-  }
-});
-
-// TOP 10 podle pohlaví
-function setTopGender(gender) {
-  state.topGender = gender === 'F' ? 'F' : 'M';
-  elBtnGenderM.classList.toggle('active', state.topGender === 'M');
-  elBtnGenderF.classList.toggle('active', state.topGender === 'F');
+function updateClubPills() {
+  $('clubMembersList').querySelectorAll('.member-pill').forEach((pill) => {
+    const on = isSelected(pill.dataset.reg);
+    pill.classList.toggle('selected', on);
+    pill.setAttribute('aria-pressed', on);
+  });
 }
 
-elBtnGenderM.addEventListener('click', () => setTopGender('M'));
-elBtnGenderF.addEventListener('click', () => setTopGender('F'));
-
-async function fetchTop10() {
-  const labelGender = state.topGender === 'F' ? 'žen' : 'mužů';
-  showStatus(`Načítám TOP 10 ${labelGender}…`);
+$('clubForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const club = $('clubCode').value.trim().toUpperCase();
+  if (!club) return;
+  showStatus(`Načítám oddíl ${club}…`);
   try {
-    const res = await fetch(`api.php?action=top&type_id=${encodeURIComponent(state.typeId)}&gender=${state.topGender}&limit=10`);
-    const data = await res.json();
+    const { athletes = [] } = await api({ action: 'search', type_id: state.typeId, club });
     showStatus('');
-    return Array.isArray(data.athletes) ? data.athletes : [];
+    state.clubMembers = athletes;
+    $('clubMembersTitle').textContent = `${club}: ${athletes.length} závodníků v rankingu`;
+    $('clubMembersList').innerHTML = athletes.length
+      ? athletes.map((a) => `<button type="button" class="member-pill" data-reg="${escapeHtml(a.reg_no)}">${escapeHtml(a.name)}</button>`).join('')
+      : '<span>V tomhle rankingu z oddílu nikdo není. Zkontrolujte zkratku.</span>';
+    updateClubPills();
+    $('clubMembersBox').classList.remove('hidden');
   } catch (_) {
-    showStatus('Nepodařilo se načíst TOP 10.');
+    showStatus('Oddíl se nepodařilo načíst, zkuste to znovu.');
+  }
+});
+
+$('clubMembersList').addEventListener('click', (e) => {
+  const pill = e.target.closest('.member-pill');
+  if (!pill) return;
+  if (isSelected(pill.dataset.reg)) removeAthletes([pill.dataset.reg]);
+  else addAthletes(state.clubMembers.filter((a) => a.reg_no === pill.dataset.reg));
+});
+
+$('btnOnlyClub').addEventListener('click', () => {
+  setAthletes(state.clubMembers.map((a) => state.athletes.find((s) => s.reg_no === a.reg_no) || { reg_no: a.reg_no, name: a.name }));
+});
+$('btnAddClub').addEventListener('click', () => addAthletes(state.clubMembers));
+$('btnRemoveClub').addEventListener('click', () => removeAthletes(state.clubMembers.map((a) => a.reg_no)));
+$('btnCloseClub').addEventListener('click', () => $('clubMembersBox').classList.add('hidden'));
+
+/* TOP 10 */
+
+async function loadTop10(gender) {
+  try {
+    const { athletes = [] } = await api({ action: 'top', type_id: state.typeId, gender, limit: 10 });
+    return athletes.map((a) => ({ reg_no: a.reg_no, name: a.name }));
+  } catch (_) {
+    showStatus('TOP 10 se nepodařilo načíst, zkuste to znovu.');
     return [];
   }
 }
 
-elBtnLoadTop10.addEventListener('click', async () => {
-  const topList = await fetchTop10();
-  if (!topList.length) return;
+document.querySelectorAll('[data-top]').forEach((btn) => btn.addEventListener('click', async () => {
+  const list = await loadTop10(btn.dataset.top);
+  if (!list.length) return;
+  if ($('keepSelection').checked) addAthletes(list);
+  else setAthletes(list);
+}));
 
-  state.selectedAthletes = topList.map(a => ({ reg_no: a.reg_no, name: a.name }));
-  saveSelected();
-  renderSelectedChips();
-  updateClubPillsState();
-  refreshChart();
-});
+$('btnClearAll').addEventListener('click', () => setAthletes([]));
 
-elBtnAddTop10.addEventListener('click', async () => {
-  const topList = await fetchTop10();
-  if (!topList.length) return;
+/* ---------- Ranking, období, odkaz ---------- */
 
-  addAthletesBulk(topList);
-});
-
-// Přepínání období a typu rankingu
-elType.addEventListener('change', () => {
-  state.typeId = elType.value;
-  refreshChart();
-});
-
-elBtnLastYear.addEventListener('click', () => {
-  state.periodMode = 'lastYear';
-  elBtnLastYear.classList.add('active');
-  elBtnCustom.classList.remove('active');
-  elCustomBox.classList.add('hidden');
-  refreshChart();
-});
-
-elBtnCustom.addEventListener('click', () => {
-  state.periodMode = 'custom';
-  elBtnCustom.classList.add('active');
-  elBtnLastYear.classList.remove('active');
-  elCustomBox.classList.remove('hidden');
-  refreshChart();
-});
-
-elDateFrom.addEventListener('change', () => {
-  elDateFrom.value = clampMonthToMin(elDateFrom.value);
-  if (elDateTo.value && elDateFrom.value > elDateTo.value) {
-    elDateTo.value = elDateFrom.value;
+function getRange() {
+  if (state.period === 'all') return { from: MIN_RANKING_MONTH, to: monthNow() };
+  if (state.period === 'custom') {
+    return { from: clampMonth($('dateFrom').value), to: clampMonth($('dateTo').value || monthNow()) };
   }
-  refreshChart();
-});
-
-elDateTo.addEventListener('change', () => {
-  elDateTo.value = clampMonthToMin(elDateTo.value);
-  if (elDateFrom.value && elDateTo.value < elDateFrom.value) {
-    elDateFrom.value = elDateTo.value;
-  }
-  refreshChart();
-});
-
-// Zvýraznění aktivního závodníka (v grafu i v tabulce)
-function setHighlightedAthlete(activeIdx) {
-  if (state.activeDatasetIndex === activeIdx) return;
-  state.activeDatasetIndex = activeIdx;
-
-  if (state.chart) {
-    state.chart.data.datasets.forEach((ds, idx) => {
-      const baseWidth = ds._baseBorderWidth ?? 2.5;
-      const baseRadii = ds._basePointRadii || [];
-
-      if (activeIdx === null || activeIdx === undefined) {
-        ds.borderWidth = baseWidth;
-        ds.pointRadius = baseRadii;
-      } else if (idx === activeIdx) {
-        ds.borderWidth = 4.5;
-        ds.pointRadius = baseRadii.map(r => (r > 0 ? Math.max(r, 6.5) : 0));
-      } else {
-        ds.borderWidth = baseWidth;
-        ds.pointRadius = baseRadii;
-      }
-    });
-    state.chart.update('none');
-  }
-
-  const rows = elSummaryTbody.querySelectorAll('tr[data-series-idx]');
-  rows.forEach(tr => {
-    const rowIdx = Number(tr.dataset.seriesIdx);
-    tr.classList.toggle('highlighted', activeIdx !== null && rowIdx === activeIdx);
-  });
+  return { from: clampMonth(monthYearAgo()), to: monthNow() };
 }
 
-function initSummaryTableEvents() {
-  if (!elSummaryTbody) return;
-
-  elSummaryTbody.addEventListener('mouseover', (e) => {
-    const tr = e.target.closest('tr[data-series-idx]');
-    if (tr) {
-      setHighlightedAthlete(Number(tr.dataset.seriesIdx));
-    }
+function setPeriod(period) {
+  state.period = period;
+  document.querySelectorAll('[data-period]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.period === period);
+    b.setAttribute('aria-pressed', b.dataset.period === period);
   });
-
-  elSummaryTbody.addEventListener('mouseleave', () => {
-    if (state.activeDatasetIndex !== null) {
-      setHighlightedAthlete(null);
-    }
-  });
+  $('customDatesBox').classList.toggle('hidden', period !== 'custom');
 }
 
-// Vykreslení tabulky přehledu pod grafem
-function renderSummaryTable(labels, rawSeries) {
-  if (!rawSeries.length || !labels.length) {
-    elSummaryCard.classList.add('hidden');
-    elSummaryThead.innerHTML = '';
-    elSummaryTbody.innerHTML = '';
+document.querySelectorAll('[data-period]').forEach((b) => b.addEventListener('click', () => {
+  setPeriod(b.dataset.period);
+  refresh();
+}));
+
+$('dateFrom').addEventListener('change', () => {
+  $('dateFrom').value = clampMonth($('dateFrom').value);
+  if ($('dateFrom').value > $('dateTo').value) $('dateTo').value = $('dateFrom').value;
+  refresh();
+});
+$('dateTo').addEventListener('change', () => {
+  $('dateTo').value = clampMonth($('dateTo').value);
+  if ($('dateTo').value < $('dateFrom').value) $('dateFrom').value = $('dateTo').value;
+  refresh();
+});
+
+$('rankingType').addEventListener('change', () => {
+  state.typeId = $('rankingType').value;
+  $('clubMembersBox').classList.add('hidden'); // členové se liší podle rankingu
+  refresh();
+});
+
+document.querySelectorAll('[data-gender]').forEach((b) => b.addEventListener('click', () => {
+  state.gender = b.dataset.gender;
+  draw();
+}));
+
+function shareUrl() {
+  const params = new URLSearchParams();
+  if (state.typeId) params.set('type', state.typeId);
+  params.set('period', state.period);
+  if (state.period === 'custom') {
+    params.set('from', $('dateFrom').value);
+    params.set('to', $('dateTo').value);
+  }
+  if (state.athletes.length) params.set('regs', state.athletes.map((a) => a.reg_no).join(','));
+  const url = new URL(window.location.href);
+  url.search = params.toString().replaceAll('%2C', ',');
+  return url.toString();
+}
+
+function readUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const isMonth = (v) => /^\d{4}-\d{2}/.test(v || '');
+
+  $('dateFrom').min = $('dateTo').min = MIN_RANKING_MONTH;
+  $('dateFrom').value = clampMonth(isMonth(params.get('from')) ? params.get('from').slice(0, 7) : monthYearAgo());
+  $('dateTo').value = clampMonth(isMonth(params.get('to')) ? params.get('to').slice(0, 7) : monthNow());
+  if ($('dateFrom').value > $('dateTo').value) $('dateTo').value = $('dateFrom').value;
+
+  const period = params.get('period');
+  if (['lastYear', 'all', 'custom'].includes(period)) setPeriod(period);
+  else setPeriod(params.has('from') || params.has('to') ? 'custom' : 'lastYear');
+
+  if (params.has('regs')) {
+    const regs = [...new Set(params.get('regs').split(',').map((r) => r.trim().toUpperCase()).filter(Boolean))];
+    state.athletes = regs.slice(0, MAX_ATHLETES).map((reg) => state.athletes.find((a) => a.reg_no === reg) || { reg_no: reg, name: reg });
+  }
+  assignColors();
+}
+
+$('btnShareLink').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(shareUrl());
+    $('shareFeedback').textContent = 'Odkaz zkopírován';
+  } catch (_) {
+    window.prompt('Zkopírujte odkaz pro sdílení:', shareUrl());
+  }
+  setTimeout(() => { $('shareFeedback').textContent = ''; }, 3000);
+});
+
+async function loadTypes() {
+  const wanted = new URLSearchParams(window.location.search).get('type');
+  const { types = [] } = await api({ action: 'types' });
+  $('rankingType').innerHTML = types.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('');
+  state.typeId = String((types.find((t) => String(t.id) === wanted) || types[0] || { id: 2 }).id);
+  $('rankingType').value = state.typeId;
+}
+
+/* ---------- Načtení a vykreslení ---------- */
+
+async function refresh() {
+  const thisLoad = ++state.chartLoadId;
+  window.history.replaceState(null, '', shareUrl());
+
+  if (!state.athletes.length) {
+    state.series = [];
+    $('results').classList.remove('loading');
+    showStatus('');
+    draw();
     return;
   }
 
-  elSummaryCard.classList.remove('hidden');
-
-  elSummaryThead.innerHTML = `
-    <tr>
-      <th>Závodník</th>
-      ${labels.map(m => `<th>${escapeHtml(m)}</th>`).join('')}
-    </tr>
-  `;
-
-  elSummaryTbody.innerHTML = rawSeries.map((s, idx) => {
-    const color = COLORS[idx % COLORS.length];
-    const cells = labels.map((_m, mIdx) => {
-      const rank = s.data?.[mIdx];
-      return `<td>${rank !== null && rank !== undefined ? `${escapeHtml(rank)}.` : '–'}</td>`;
-    }).join('');
-
-    return `
-      <tr data-series-idx="${idx}">
-        <td><span class="color-dot" style="background:${color}"></span>${escapeHtml(s.name)} (${escapeHtml(s.reg_no)})</td>
-        ${cells}
-      </tr>
-    `;
-  }).join('');
-}
-
-// Plugin pro vykreslení pořadí přímo na puntících v grafu
-const rankLabelsPlugin = {
-  id: 'rankLabelsPlugin',
-  afterDatasetsDraw(chart) {
-    const { ctx } = chart;
-    const datasets = chart.data.datasets || [];
-    if (!datasets.length) return;
-
-    const placedBoxes = [];
-
-    datasets.forEach((ds, dsIdx) => {
-      const meta = chart.getDatasetMeta(dsIdx);
-      if (meta.hidden) return;
-
-      const actualRanks = ds._actualRanks || [];
-      let lastDrawnX = -Infinity;
-      let lastDrawnY = -Infinity;
-
-      meta.data.forEach((pt, idx) => {
-        const rank = actualRanks[idx];
-        if (rank === null || rank === undefined || !pt || pt.skip) return;
-
-        if (Math.abs(pt.x - lastDrawnX) < 16 && Math.abs(pt.y - lastDrawnY) < 10) {
-          return;
-        }
-
-        const isActive = state.activeDatasetIndex === dsIdx;
-        const labelText = `${rank}.`;
-        const textX = pt.x + 6;
-        let textY = pt.y - 9;
-
-        const nearbyCount = placedBoxes.filter(
-          b => Math.abs(b.x - textX) < 14 && Math.abs(b.y - textY) < 11
-        ).length;
-        if (nearbyCount > 0) {
-          textY += nearbyCount * 11;
-        }
-
-        ctx.save();
-        ctx.font = isActive
-          ? `bold 11px ${CHART_FONT}`
-          : `600 10px ${CHART_FONT}`;
-        ctx.fillStyle = ds._baseColor || '#1f2937';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(labelText, textX, textY);
-        ctx.restore();
-
-        placedBoxes.push({ x: textX, y: textY });
-        lastDrawnX = pt.x;
-        lastDrawnY = pt.y;
-      });
-    });
-  }
-};
-
-// Vykreslení a aktualizace grafu
-async function refreshChart() {
-  const thisLoad = ++state.chartLoadId;
-  syncUrlQuietly();
-  state.activeDatasetIndex = null;
-
-  const { from, to } = getPeriodRange();
-  const regNos = state.selectedAthletes.map(a => a.reg_no).join(',');
-
-  showStatus('Načítám data (pokud chybí v databázi, stahuji z ORISu)…');
+  const { from, to } = getRange();
+  $('results').classList.add('loading');
+  const slow = setTimeout(() => showStatus('Načítám. Když měsíc ještě nemám uložený, stahuji ho z ORISu…'), 800);
 
   try {
-    const url = `api.php?action=series&type_id=${encodeURIComponent(state.typeId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&reg_nos=${encodeURIComponent(regNos)}`;
-    const res = await fetch(url);
-    const data = await res.json();
+    const data = await api({
+      action: 'series', type_id: state.typeId, from: `${from}-01`, to: `${to}-01`,
+      reg_nos: state.athletes.map((a) => a.reg_no).join(','),
+    });
     if (thisLoad !== state.chartLoadId) return;
-
     if (data.error) {
       showStatus(data.error);
       return;
     }
+    showStatus('');
+    state.months = (data.dates || []).map((d) => d.slice(0, 7));
 
-    if (data.newly_fetched > 0) {
-      showStatus(`Staženo ${data.newly_fetched} nových měsíčních žebříčků z ORISu a uloženo do databáze.`);
-      setTimeout(() => showStatus(''), 4000);
-    } else {
-      showStatus('');
-    }
-
-    let namesUpdated = false;
-    (data.series || []).forEach(s => {
-      const sel = state.selectedAthletes.find(a => a.reg_no === s.reg_no);
-      if (sel && sel.name === sel.reg_no && s.name && s.name !== s.reg_no) {
-        sel.name = s.name;
-        namesUpdated = true;
-      }
+    const byReg = new Map((data.series || []).map((s) => [s.reg_no, s]));
+    state.athletes.forEach((a) => {
+      const s = byReg.get(a.reg_no);
+      if (a.name === a.reg_no && s?.name) a.name = s.name;
     });
-    if (namesUpdated) {
-      saveSelected();
-      renderSelectedChips();
-    }
+    save();
 
-    const labels = (data.dates || []).map(d => d.slice(0, 7)); // YYYY-MM
-    const rawSeries = data.series || [];
-    state.lastLabels = labels;
-    state.lastRawSeries = rawSeries;
-
-    const groupsByMonthAndRank = {};
-    rawSeries.forEach((s, sIdx) => {
-      (s.data || []).forEach((val, mIdx) => {
-        if (val !== null && val !== undefined) {
-          const key = `${mIdx}:${val}`;
-          if (!groupsByMonthAndRank[key]) groupsByMonthAndRank[key] = [];
-          groupsByMonthAndRank[key].push(sIdx);
-        }
-      });
-    });
-
-    const POINT_STYLES = ['circle', 'rectRot', 'triangle', 'rect', 'star'];
-
-    const datasets = rawSeries.map((s, idx) => {
-      const color = COLORS[idx % COLORS.length];
-      const dash = DASH_PATTERNS[idx % DASH_PATTERNS.length];
-
-      const actualRanks = s.data || [];
-      const visualData = actualRanks.map((val, mIdx) => {
-        if (val === null || val === undefined) return null;
-        const group = groupsByMonthAndRank[`${mIdx}:${val}`] || [idx];
-        if (group.length <= 1) return val;
-
-        const posInGroup = group.indexOf(idx);
-        const centeredOffset = (posInGroup - (group.length - 1) / 2) * 0.35;
-        return Number((val + centeredOffset).toFixed(2));
-      });
-
-      const pointRadii = actualRanks.map((val, mIdx) => {
-        if (val === null || val === undefined) return 0;
-        const group = groupsByMonthAndRank[`${mIdx}:${val}`] || [idx];
-        return group.length > 1 ? 5.5 : 4;
-      });
-
-      const pointStyles = actualRanks.map((val, mIdx) => {
-        if (val === null || val === undefined) return 'circle';
-        const group = groupsByMonthAndRank[`${mIdx}:${val}`] || [idx];
-        if (group.length <= 1) return 'circle';
-        return POINT_STYLES[group.indexOf(idx) % POINT_STYLES.length];
-      });
-
+    state.series = state.athletes.map((a) => {
+      const ranks = byReg.get(a.reg_no)?.data || state.months.map(() => null);
+      const known = ranks.filter((r) => r !== null);
       return {
-        label: `${s.name} (${s.reg_no})`,
-        data: visualData,
-        _actualRanks: actualRanks,
-        _baseColor: color,
-        _baseBorderWidth: 2.5,
-        _basePointRadii: pointRadii.slice(),
-        borderColor: color,
-        backgroundColor: color,
-        borderWidth: 2.5,
-        borderDash: dash,
-        tension: 0,
-        spanGaps: false,
-        pointStyle: pointStyles,
-        pointRadius: pointRadii,
-        pointHoverRadius: 7,
+        reg: a.reg_no,
+        name: a.name,
+        color: colorOf(a),
+        gender: genderOf(a.reg_no),
+        ranks,
+        now: ranks[ranks.length - 1] ?? null,
+        // Kladná změna = posun nahoru od prvního umístění v období.
+        change: known.length > 1 && ranks[ranks.length - 1] !== null ? known[0] - ranks[ranks.length - 1] : null,
       };
     });
-
-    renderSummaryTable(labels, rawSeries);
-    try {
-      renderChart(labels, datasets);
-    } catch (err) {
-      console.error(err);
-      showStatus('Graf se nepodařilo vykreslit, pořadí najdete v tabulce. Zkuste obnovit stránku.');
-    }
+    draw();
   } catch (err) {
     if (thisLoad !== state.chartLoadId) return;
     console.error(err);
-    showStatus('Chyba při komunikaci se serverem.');
+    showStatus('Server neodpověděl, zkuste to prosím znovu.');
+  } finally {
+    clearTimeout(slow);
+    if (thisLoad === state.chartLoadId) $('results').classList.remove('loading');
   }
 }
 
-function renderChart(labels, datasets) {
-  const ctx = document.getElementById('rankingChart').getContext('2d');
+function draw() {
+  const genders = new Set(state.series.map((s) => s.gender));
+  const mixed = genders.size > 1;
+  if (!mixed) state.gender = 'A';
+  $('genderFilter').classList.toggle('hidden', !mixed);
+  document.querySelectorAll('[data-gender]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.gender === state.gender);
+    b.setAttribute('aria-pressed', b.dataset.gender === state.gender);
+  });
+  $('mixedNote').classList.toggle('hidden', !mixed || state.gender !== 'A');
+  $('keepLabel').classList.toggle('hidden', !state.athletes.length);
 
-  if (state.chart) {
-    state.chart.destroy();
+  const visible = state.series.filter((s) => state.gender === 'A' || s.gender === state.gender);
+  const hasData = visible.some((s) => s.ranks.some((r) => r !== null));
+  $('results').classList.toggle('empty', !hasData);
+  $('emptyNote').textContent = state.athletes.length
+    ? 'Nikdo z vybraných v tomhle období ranking neměl. Zkuste delší období nebo druhý typ rankingu.'
+    : 'Vyhledejte závodníka, načtěte oddíl, nebo začněte s TOP 10.';
+
+  renderTable(visible);
+  $('tableCard').classList.toggle('hidden', !state.athletes.length);
+  if (!hasData) return;
+  try {
+    renderChart(visible);
+  } catch (err) {
+    console.error(err);
+    showStatus('Graf se nepodařilo vykreslit, pořadí najdete v tabulce. Zkuste obnovit stránku.');
   }
+}
 
-  state.chart = new Chart(ctx, {
+/* Zvýraznění: najetí myší, nebo klepnutí, které drží. */
+
+/** Kdo je filtrem schovaný, ten ostatní nezašedí. */
+function activeReg() {
+  const reg = state.hovered ?? state.pinned;
+  const s = state.series.find((x) => x.reg === reg);
+  return s && (state.gender === 'A' || s.gender === state.gender) ? reg : null;
+}
+
+function highlight() {
+  state.chart?.update('none');
+  $('tableBody').querySelectorAll('tr').forEach((tr) => {
+    tr.classList.toggle('highlighted', tr.dataset.reg === activeReg());
+  });
+}
+
+function hover(regNo) {
+  if (state.hovered === regNo) return;
+  state.hovered = regNo;
+  highlight();
+}
+
+function togglePin(regNo) {
+  state.pinned = state.pinned === regNo ? null : regNo;
+  state.hovered = null;
+  highlight();
+}
+
+/* ---------- Tabulka ---------- */
+
+function changeCell(change) {
+  if (change === null) return '<span class="note">–</span>';
+  if (change === 0) return '<span class="note">beze změny</span>';
+  return change > 0
+    ? `<span class="up">▲ ${change}</span>`
+    : `<span class="down">▼ ${-change}</span>`;
+}
+
+function renderTable(list) {
+  const { key, dir } = state.sort;
+  const sorted = [...list].sort((a, b) => {
+    if (key === 'name') {
+      const surname = (s) => s.name.split(' ').slice(1).join(' ') || s.name;
+      return dir * surname(a).localeCompare(surname(b), 'cs');
+    }
+    if (a[key] === null || b[key] === null) return (a[key] === null) - (b[key] === null);
+    return dir * (a[key] - b[key]);
+  });
+  const head = (k, text) => `<th aria-sort="${key === k ? (dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" data-sort="${k}">${text}</button></th>`;
+
+  $('tableHead').innerHTML = `<tr>${head('name', 'Závodník')}${head('now', 'Teď')}${head('change', 'Změna')}
+    ${state.months.map((m, i) => `<th class="month">${monthShort(m)}${i === 0 || m.slice(0, 4) !== state.months[i - 1].slice(0, 4) ? ` ${m.slice(0, 4)}` : ''}</th>`).join('')}
+    <th><span class="sr-only">Odebrat</span></th></tr>`;
+
+  $('tableBody').innerHTML = sorted.map((s) => `
+    <tr data-reg="${escapeHtml(s.reg)}" class="${s.reg === activeReg() ? 'highlighted' : ''}">
+      <td><button type="button" class="row-name" title="Zvýraznit v grafu"><span class="color-dot" style="background:${s.color}"></span><span>${escapeHtml(s.name)}</span> <small>${escapeHtml(s.reg)}</small></button></td>
+      <td class="now">${s.now === null ? '–' : `${s.now}.`}</td>
+      <td>${changeCell(s.change)}</td>
+      ${s.ranks.map((r) => `<td class="month">${r === null ? '–' : `${r}.`}</td>`).join('')}
+      <td class="last"><button type="button" class="remove" aria-label="Odebrat: ${escapeHtml(s.name)}" title="Odebrat">×</button></td>
+    </tr>`).join('');
+}
+
+$('tableHead').addEventListener('click', (e) => {
+  const key = e.target.closest('[data-sort]')?.dataset.sort;
+  if (!key) return;
+  // U změny jsou první ti, kdo se nejvíc zlepšili.
+  state.sort = state.sort.key === key ? { key, dir: -state.sort.dir } : { key, dir: key === 'change' ? -1 : 1 };
+  draw();
+});
+
+$('tableBody').addEventListener('click', (e) => {
+  const reg = e.target.closest('tr')?.dataset.reg;
+  if (!reg) return;
+  if (e.target.closest('.remove')) removeAthletes([reg]);
+  else togglePin(reg);
+});
+$('tableBody').addEventListener('pointerover', (e) => {
+  if (e.pointerType === 'mouse') hover(e.target.closest('tr')?.dataset.reg ?? null);
+});
+$('tableBody').addEventListener('pointerleave', () => hover(null));
+
+/* ---------- Graf ---------- */
+
+/** Popisky osy: kulatá čísla, která se vejdou, nejdřív 1, 5, 2, 3 × 10ⁿ. */
+function rankTicks(scale) {
+  const ticks = [];
+  [1, 5, 2, 3, 7, 4, 6, 8, 9, 1.5, 2.5].forEach((m) => {
+    [1, 10, 100, 1000].forEach((p) => {
+      const v = m * p;
+      if (!Number.isInteger(v) || v < scale.min || v > scale.max) return;
+      const y = scale.getPixelForValue(v);
+      if (ticks.every((t) => Math.abs(scale.getPixelForValue(t) - y) >= 26)) ticks.push(v);
+    });
+  });
+  return ticks.sort((a, b) => a - b);
+}
+
+/** Jména na konci čar, pořadí u zvýrazněného a předěly mezi sezonami. */
+const labelsPlugin = {
+  id: 'labels',
+
+  beforeDatasetsDraw({ ctx, chartArea, scales }) {
+    ctx.save();
+    ctx.strokeStyle = '#b9b9b3';
+    state.months.forEach((m, i) => {
+      if (!i || m.slice(0, 4) === state.months[i - 1].slice(0, 4)) return;
+      const x = Math.round((scales.x.getPixelForValue(i - 1) + scales.x.getPixelForValue(i)) / 2) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, chartArea.top);
+      ctx.lineTo(x, chartArea.bottom);
+      ctx.stroke();
+    });
+    ctx.restore();
+  },
+
+  afterDatasetsDraw(chart) {
+    const { ctx, chartArea } = chart;
+    const active = activeReg();
+    const GAP = 15;
+
+    const all = chart.data.datasets.map((ds, i) => {
+      const last = ds.series.ranks.findLastIndex((r) => r !== null);
+      if (last === -1) return null;
+      const point = chart.getDatasetMeta(i).data[last];
+      // Kdo už v rankingu není, má u jména měsíc posledního umístění.
+      const until = last < state.months.length - 1 ? ` (${monthShort(state.months[last])})` : '';
+      return { s: ds.series, text: `${ds.series.ranks[last]}. ${shortName(ds.series.name)}${until}`, x: point.x, y: point.y, active: ds.series.reg === active };
+    }).filter(Boolean);
+
+    // Když se nevejdou všichni, popíšou se barevní a zvýrazněný.
+    const room = Math.floor((chartArea.bottom - chartArea.top) / GAP);
+    const labels = (all.length <= room ? all : all.filter((l) => l.active || l.s.color !== GRAY)).sort((a, b) => a.y - b.y);
+
+    // Rozestrčit popisky pod sebe a spodek dorovnat zpátky do grafu.
+    labels.forEach((l, i) => { l.ty = i ? Math.max(l.y, labels[i - 1].ty + GAP) : Math.max(l.y, chartArea.top + 6); });
+    for (let i = labels.length - 1, floor = chartArea.bottom; i >= 0; i--, floor -= GAP) {
+      labels[i].ty = Math.min(labels[i].ty, floor);
+      floor = Math.min(floor, labels[i].ty);
+    }
+
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    const tx = chartArea.right + 22;
+    labels.forEach((l) => {
+      ctx.globalAlpha = active && !l.active ? 0.35 : 1;
+      ctx.strokeStyle = l.active && l.s.color === GRAY ? INK : l.s.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(l.x + 6, l.y);
+      if (l.x < chartArea.right - 1) ctx.lineTo(chartArea.right, l.y);
+      ctx.lineTo(tx - 4, l.ty);
+      ctx.stroke();
+      ctx.fillStyle = INK;
+      ctx.font = `${l.active ? 700 : 500} 12px ${CHART_FONT}`;
+      ctx.fillText(l.text, tx, l.ty, chart.width - tx);
+    });
+
+    // Čísla u bodů jen tam, kde nepřekážejí: u zvýrazněného, nebo když je v grafu jediný.
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.font = `700 12px ${CHART_FONT}`;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fff';
+    ctx.fillStyle = INK;
+    chart.data.datasets.forEach((ds, i) => {
+      if (ds.series.reg !== active && chart.data.datasets.length > 1) return;
+      let lastX = -Infinity;
+      chart.getDatasetMeta(i).data.forEach((pt, j) => {
+        const rank = ds.series.ranks[j];
+        if (rank === null || pt.x - lastX < 26) return;
+        lastX = pt.x;
+        ctx.textAlign = j ? 'center' : 'left'; // první číslo by lezlo do osy
+        const y = pt.y - 14 < chartArea.top - 12 ? pt.y + 15 : pt.y - 14;
+        ctx.strokeText(`${rank}.`, pt.x, y);
+        ctx.fillText(`${rank}.`, pt.x, y);
+      });
+    });
+    ctx.restore();
+  },
+};
+
+function renderChart(list) {
+  const known = list.flatMap((s) => s.ranks.filter((r) => r !== null));
+  // Aspoň trochu rozsahu, ať malé posuny nevypadají jako velké skoky.
+  const min = Math.max(0.88, Math.min(...known) / 1.12);
+  const max = Math.max(Math.max(...known) * 1.12, min * 2);
+
+  const isActive = (c) => c.dataset.series.reg === activeReg();
+  const ink = (c) => {
+    const { color } = c.dataset.series;
+    if (isActive(c)) return color === GRAY ? INK : color;
+    return activeReg() ? `${color}40` : color;
+  };
+
+  const compact = $('rankingChart').parentElement.clientWidth < 560;
+  state.chart?.destroy();
+  state.chart = new Chart($('rankingChart'), {
     type: 'line',
-    data: { labels, datasets },
-    plugins: [rankLabelsPlugin],
+    data: {
+      labels: state.months,
+      datasets: list.map((s) => ({ series: s, data: s.ranks })),
+    },
+    plugins: [labelsPlugin],
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      interaction: {
-        mode: 'index',
-        intersect: false,
+      animation: false,
+      layout: { padding: { top: 14, right: compact ? 122 : 175 } },
+      interaction: { mode: 'nearest', intersect: false },
+      onHover: (e, items) => {
+        if (e.type === 'click' || e.native?.type.startsWith('touch')) return;
+        hover(items.length ? state.chart.data.datasets[items[0].datasetIndex].series.reg : null);
       },
-      onHover: (event, elements) => {
-        const nearest = state.chart?.getElementsAtEventForMode(
-          event,
-          'nearest',
-          { intersect: false },
-          false
-        );
-        const hoveredIdx = nearest && nearest.length > 0
-          ? nearest[0].datasetIndex
-          : (elements && elements.length > 0 ? elements[0].datasetIndex : null);
-
-        if (hoveredIdx !== state.activeDatasetIndex) {
-          setHighlightedAthlete(hoveredIdx);
-        }
+      onClick: (e, items) => {
+        if (items.length) togglePin(state.chart.data.datasets[items[0].datasetIndex].series.reg);
+      },
+      datasets: {
+        line: {
+          borderColor: ink,
+          backgroundColor: ink,
+          borderWidth: (c) => (isActive(c) ? 4 : 2),
+          pointRadius: (c) => (isActive(c) ? 5 : c.dataset.series.color === GRAY ? 0 : 3),
+          pointHoverRadius: 6,
+          pointHitRadius: 12,
+          tension: 0,
+          spanGaps: false,
+        },
       },
       plugins: {
-        legend: {
-          position: 'top',
-        },
+        legend: { display: false },
+        colors: { enabled: false }, // jinak knihovna přebije barvy vlastními
         tooltip: {
+          backgroundColor: INK,
+          cornerRadius: 0,
+          padding: 10,
+          displayColors: false,
           callbacks: {
-            label: (ctx) => {
-              const actual = ctx.dataset._actualRanks?.[ctx.dataIndex];
-              const prefix = ctx.datasetIndex === state.activeDatasetIndex ? '★ ' : '';
-              return actual !== null && actual !== undefined
-                ? `${prefix}${ctx.dataset.label}: ${actual}. místo`
-                : `${prefix}${ctx.dataset.label}: nehodnocen`;
-            },
-            labelTextColor: (ctx) =>
-              ctx.datasetIndex === state.activeDatasetIndex ? '#fef08a' : '#ffffff',
-          }
-        }
+            title: (items) => items[0]?.dataset.series.name ?? '',
+            label: (c) => `${monthLong(state.months[c.dataIndex])}: ${c.dataset.series.ranks[c.dataIndex]}. místo`,
+          },
+        },
       },
       scales: {
         x: {
+          grid: { display: false },
+          border: { color: '#c2c2bc' },
           ticks: {
-            autoSkip: true,
-            maxTicksLimit: 24,
+            maxRotation: 0,
+            autoSkipPadding: 8,
+            callback: (_, i) => {
+              const m = state.months[i];
+              const newYear = i === 0 || m.slice(0, 4) !== state.months[i - 1].slice(0, 4);
+              return newYear ? [monthShort(m), m.slice(0, 4)] : monthShort(m);
+            },
           },
-          title: {
-            display: true,
-            text: 'Období (měsíc vydání rankingu)',
-          }
         },
         y: {
-          reverse: true, // 1. místo je nahoře
-          beginAtZero: false,
-          ticks: {
-            precision: 0,
-            callback: (val) => Number.isInteger(val) ? `${val}.` : ''
-          },
-          title: {
-            display: true,
-            text: 'Pořadí v rankingu',
-          }
-        }
-      }
-    }
+          // Logaritmická osa: na čele jde o jednotky míst, dál o desítky a stovky.
+          type: 'logarithmic',
+          reverse: true,
+          min,
+          max,
+          grid: { color: GRID },
+          border: { display: false },
+          afterBuildTicks: (scale) => { scale.ticks = rankTicks(scale).map((value) => ({ value })); },
+          ticks: { callback: (v) => `${v}.`, autoSkip: false },
+        },
+      },
+    },
   });
-
-  const canvas = document.getElementById('rankingChart');
-  canvas.onmouseleave = () => {
-    if (state.activeDatasetIndex !== null) {
-      setHighlightedAthlete(null);
-    }
-  };
 }
 
-// Inicializace
+$('rankingChart').addEventListener('mouseleave', () => hover(null));
+
+let resizeTimer;
+let lastWidth = window.innerWidth;
+window.addEventListener('resize', () => {
+  if (window.innerWidth === lastWidth) return;
+  lastWidth = window.innerWidth;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(draw, 150);
+});
+
+/* ---------- Start ---------- */
+
 (async function init() {
-  initSummaryTableEvents();
-  initDefaultDates();
-  applyUrlStateBeforeTypes();
-  renderSelectedChips();
-  await loadRankingTypes();
-  await refreshChart();
+  readUrl();
+  try {
+    await loadTypes();
+  } catch (_) {
+    showStatus('Server neodpověděl, zkuste to prosím znovu.');
+    return;
+  }
+  // Při první návštěvě ukázat rovnou něco živého místo prázdného grafu.
+  if (!state.athletes.length) {
+    state.athletes = await loadTop10('M');
+    assignColors();
+  }
+  await refresh();
+  document.fonts?.ready.then(() => state.chart?.update('none'));
 })();

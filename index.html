@@ -7,7 +7,7 @@
   <meta name="description" content="Graf vývoje pořadí závodníků v rankingu ORIS měsíc po měsíci.">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400..800&amp;display=swap">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
   <script src="vendor/chart.js-4.4.3/chart.umd.js"></script>
 </head>
 <body>
@@ -34,119 +34,94 @@
   </header>
 
   <main class="container">
-
-    <section class="controls-card">
-      <div class="control-row">
-        <!-- Typ rankingu -->
-        <div class="control-group">
-          <label for="rankingType">Typ rankingu</label>
-          <select id="rankingType">
-            <option value="">Načítám typy z ORISu…</option>
-          </select>
-        </div>
-
-        <!-- Období -->
-        <div class="control-group">
-          <span class="label">Období</span>
-          <div class="period-toggle">
-            <button type="button" id="btnLastYear" class="btn-toggle active">Poslední rok</button>
-            <button type="button" id="btnCustomRange" class="btn-toggle">Vlastní Od – Do</button>
-          </div>
-        </div>
-
-        <div class="control-group custom-dates hidden" id="customDatesBox">
-          <div>
-            <label for="dateFrom">Od</label>
-            <input type="month" id="dateFrom">
-          </div>
-          <div>
-            <label for="dateTo">Do</label>
-            <input type="month" id="dateTo">
-          </div>
+    <section class="controls" aria-label="Koho sledovat">
+      <div class="control-group grow">
+        <label for="athleteSearch">Přidat závodníka</label>
+        <div class="search-wrapper">
+          <input type="text" id="athleteSearch" placeholder="Příjmení nebo registračka" autocomplete="off">
+          <div id="searchResults" class="dropdown hidden"></div>
         </div>
       </div>
 
-      <!-- Výběr závodníků -->
-      <div class="control-row">
-        <div class="control-group grow">
-          <label for="athleteSearch">Přidat závodníka (jméno nebo registračka, např. TZL8808)</label>
-          <div class="search-wrapper">
-            <input type="text" id="athleteSearch" placeholder="Začněte psát příjmení nebo registrační číslo…" autocomplete="off">
-            <div id="searchResults" class="dropdown hidden"></div>
-          </div>
+      <form class="control-group" id="clubForm">
+        <label for="clubCode">Oddíl</label>
+        <div class="club-box">
+          <input type="text" id="clubCode" placeholder="např. TZL" maxlength="4" autocomplete="off">
+          <button type="submit" class="btn-secondary">Načíst</button>
         </div>
+      </form>
 
-        <div class="control-group">
-          <label for="clubCode">Nebo načíst oddíl (zkratka)</label>
-          <div class="club-box">
-            <input type="text" id="clubCode" placeholder="např. TZL" maxlength="4">
-            <button type="button" id="btnLoadClub" class="btn-secondary">Načíst členy</button>
-          </div>
+      <div class="control-group">
+        <span class="label">Špička žebříčku</span>
+        <div class="top-buttons">
+          <button type="button" class="btn-outline" data-top="M">TOP 10 mužů</button>
+          <button type="button" class="btn-outline" data-top="F">TOP 10 žen</button>
+          <label class="check" id="keepLabel"><input type="checkbox" id="keepSelection"> nechat i stávající výběr</label>
         </div>
-      </div>
-
-      <!-- Rychlý výběr TOP 10 podle pohlaví -->
-      <div class="control-row">
-        <div class="control-group">
-          <span class="label">Porovnat TOP 10 žebříčku</span>
-          <div class="period-toggle" id="topGenderToggle">
-            <button type="button" id="btnGenderM" class="btn-toggle active" data-gender="M">Muži</button>
-            <button type="button" id="btnGenderF" class="btn-toggle" data-gender="F">Ženy</button>
-          </div>
-        </div>
-
-        <div class="control-group buttons">
-          <button type="button" id="btnLoadTop10" class="btn-secondary">Načíst TOP 10</button>
-          <button type="button" id="btnAddTop10" class="btn-link">Přidat ke stávajícím</button>
-        </div>
-      </div>
-
-      <!-- Seznam členů oddílu pro rychlé zaklikání -->
-      <div id="clubMembersBox" class="club-members hidden">
-        <div class="club-members-header">
-          <strong id="clubMembersTitle">Členové oddílu</strong>
-          <div class="club-actions">
-            <button type="button" id="btnAddAllClub" class="btn-link">Přidat všechny</button>
-            <button type="button" id="btnClearClub" class="btn-link">Odebrat všechny</button>
-            <button type="button" id="btnCloseClub" class="btn-link">Zavřít seznam</button>
-          </div>
-        </div>
-        <div id="clubMembersList" class="club-members-list"></div>
-      </div>
-
-      <!-- Vybraní závodníci (štítky) -->
-      <div class="selected-box">
-        <span class="selected-label">Vybraní závodníci v grafu:</span>
-        <div id="selectedAthletes" class="chips"></div>
-        <button type="button" id="btnClearAllAthletes" class="btn-link">Vymazat vše</button>        
       </div>
     </section>
 
-    <!-- Stavová hláška (načítání z ORISu / chyba) -->
-    <div id="statusBar" class="status-bar hidden"></div>
+    <!-- Členové oddílu k zaklikání -->
+    <section id="clubMembersBox" class="club-members hidden">
+      <div class="club-members-header">
+        <strong id="clubMembersTitle"></strong>
+        <div class="club-actions">
+          <button type="button" id="btnOnlyClub" class="btn-link">Zobrazit jen oddíl</button>
+          <button type="button" id="btnAddClub" class="btn-link">Přidat všechny</button>
+          <button type="button" id="btnRemoveClub" class="btn-link">Odebrat všechny</button>
+          <button type="button" id="btnCloseClub" class="btn-link">Zavřít</button>
+        </div>
+      </div>
+      <div id="clubMembersList" class="club-members-list"></div>
+    </section>
 
-    <!-- Plátno pro graf -->
-    <section class="chart-card">
-      <div class="chart-wrapper">
-        <canvas id="rankingChart"></canvas>
-      </div>
-    </section>
-    
-    <!-- Tabulka přehledu všech vybraných závodníků -->
-    <section class="chart-card" id="summaryTableCard">
-      <div class="table-header">
-        <h2>Umístění po měsících</h2>
-        <span class="note">Najetím na řádek nebo linii zvýrazníte závodníka</span>
-      </div>
-      <div class="table-responsive">
-        <table id="rankingSummaryTable" class="summary-table">
-          <thead></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </section>
+    <div id="statusBar" class="status-bar hidden" role="status"></div>
+    <p id="limitNote" class="status-bar hidden"></p>
+
+    <div id="results">
+      <section class="chart-card" aria-label="Graf">
+        <div class="chart-filters">
+          <select id="rankingType" aria-label="Typ rankingu"><option value="">Načítám…</option></select>
+          <div class="period-toggle" role="group" aria-label="Období">
+            <button type="button" class="btn-toggle" data-period="lastYear">Poslední rok</button>
+            <button type="button" class="btn-toggle" data-period="all">Od března 2025</button>
+            <button type="button" class="btn-toggle" data-period="custom">Vlastní</button>
+          </div>
+          <div class="custom-dates hidden" id="customDatesBox">
+            <input type="month" id="dateFrom" aria-label="Od měsíce">
+            <span>až</span>
+            <input type="month" id="dateTo" aria-label="Do měsíce">
+          </div>
+          <div class="period-toggle hidden" id="genderFilter" role="group" aria-label="Koho ukázat v grafu">
+            <button type="button" class="btn-toggle" data-gender="A">Všichni</button>
+            <button type="button" class="btn-toggle" data-gender="M">Muži</button>
+            <button type="button" class="btn-toggle" data-gender="F">Ženy</button>
+          </div>
+        </div>
+        <p id="mixedNote" class="note hidden">Muži a ženy mají každý svůj žebříček, jejich pořadí se nedá porovnávat mezi sebou.</p>
+
+        <div class="chart-wrapper">
+          <canvas id="rankingChart" role="img" aria-label="Graf vývoje pořadí. Stejná čísla jsou v tabulce pod ním."></canvas>
+        </div>
+        <p id="emptyNote" class="empty-note"></p>
+        <p class="note chart-note">Nahoře je 1. místo. Stupnice je na čele roztažená, aby posun z 10. na 5. místo byl vidět stejně jako posun ze 100. na 50. Klepnutím na čáru nebo řádek závodníka zvýrazníte.</p>
+      </section>
+
+      <section class="chart-card" id="tableCard">
+        <div class="table-header">
+          <h2>Umístění po měsících</h2>
+          <button type="button" id="btnClearAll" class="btn-link">Vymazat celý výběr</button>
+        </div>
+        <div class="table-responsive">
+          <table class="summary-table">
+            <thead id="tableHead"></thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <script src="app.js?v=4"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>
