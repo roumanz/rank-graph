@@ -2,7 +2,6 @@
 
 ## 29. 12. 2026
 - Historie od března 2013: přibyl Standardní ranking, který ORIS vedl do konce roku 2025.
-- Kdo změnil oddíl, má jednu souvislou čáru. Změna je na ní označená kroužkem.
 - U období delšího než dva roky graf i tabulka ukazují sezony místo měsíců.
 - Nové předvolby období *3 roky* a *Celá historie*.
 - Čitelnější graf: logaritmická osa, jména přímo u čar, zvýraznění závodníka.

@@ -19,7 +19,6 @@ Webová aplikace pro vizualizaci historického vývoje pořadí závodníků v o
 * Měsíční žebříčky se stahují jako CSV export ze středníkem (`;`):
   `https://oris.ceskyorientak.cz/ranking_export?date=YYYY-MM-DD&sport=1&gender=M|F&ranktype=1|2|8&csv=1`
 * Stažené měsíční snímky se ukládají do tabulek `ranking_snapshots` a `rankings`, takže se každý měsíc stáhne jen jednou. Chybějící měsíce se stahují po čtyřech od nejnovějších, stránka si o další řekne sama.
-* Registračka se změnou oddílu mění. Tabulka `registrations` proto drží pro každý rok od 2013 registračku, oddíl a ORIS ID závodníka (z `getRegistration&sport=1&year=RRRR`) a čára se skládá podle ORIS ID. Nic dalšího se z registrací neukládá. Letošek se obnovuje jednou za týden, chybějící roky doplní akce `registrations`, kterou si stránka zavolá sama.
 
 ## Struktura repozitáře
 
