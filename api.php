@@ -10,6 +10,14 @@ if (!file_exists(__DIR__ . '/config.php')) {
 
 require_once __DIR__ . '/config.php';
 
+// Podrobnosti chyb patří do logu, ne návštěvníkům.
+ini_set('display_errors', '0');
+set_exception_handler(function (Throwable $e) {
+    error_log('rank-graph: ' . $e->getMessage());
+    http_response_code(500);
+    echo json_encode(['error' => 'Na serveru se něco pokazilo, zkuste to prosím později.']);
+});
+
 /**
  * Žebříčky z ORISu a období, ze kterého v nich jsou data. Standardní ranking v roce 2025 běžel
  * souběžně s dnešními a počítal se jinak, proto na ně nenavazuje.
@@ -22,6 +30,9 @@ const RANKING_TYPES = [
 
 /** Měsíce uložené dřív mohou mít špatné pořadí závodníka, který je v obou žebříčcích, stáhnou se znovu. */
 const STORED_VALID_FROM = '2026-12-29 14:00:00';
+
+/** Od tohoto roku jsou v ORISu žebříčky, starší registrace k ničemu nejsou. */
+const FIRST_REGISTRATION_YEAR = 2013;
 
 try {
     $pdo = new PDO(
@@ -305,12 +316,171 @@ function syncDates(PDO $pdo, int $typeId, array $dates, int $limit): int {
     return $synced;
 }
 
+/**
+ * Registrace sekce OB po letech: pod jakou registračkou byl člověk (ORIS ID) v daném roce.
+ * Podle nich se spojí umístění závodníka, který změnil oddíl. Z ORISu se nic dalšího neukládá.
+ */
+function hasRegistrations(PDO $pdo): bool {
+    static $has = null;
+    if ($has === null) {
+        // Účet na hostingu tabulky zakládat nesmí, bez nich se jen nespojí čáry po změně oddílu.
+        try {
+            $pdo->query('SELECT 1 FROM registrations LIMIT 1');
+            $pdo->query('SELECT 1 FROM registration_years LIMIT 1');
+            $has = true;
+        } catch (PDOException $e) {
+            $has = false;
+        }
+    }
+    return $has;
+}
+
+/** Roky, které chybí nebo se ještě mění. Letošek se obnovuje jednou za týden, uzavřený rok už ne. */
+function missingRegistrationYears(PDO $pdo): array {
+    if (!hasRegistrations($pdo)) {
+        return [];
+    }
+    $done = $pdo->query("
+        SELECT year FROM registration_years
+        WHERE fetched_at >= MAKEDATE(year + 1, 2) OR fetched_at > NOW() - INTERVAL 7 DAY
+    ")->fetchAll(PDO::FETCH_COLUMN);
+    return array_values(array_diff(range((int)date('Y'), FIRST_REGISTRATION_YEAR), array_map('intval', $done)));
+}
+
+/** Stáhne registrace jednoho roku. Seznam má přes 1 MB a ORIS ho někdy skládá i desítky sekund. */
+function syncRegistrationYear(PDO $pdo, int $year): bool {
+    $ch = curl_init('https://oris.ceskyorientak.cz/API/?' . http_build_query([
+        'format' => 'json',
+        'method' => 'getRegistration',
+        'sport' => 1,
+        'year' => $year,
+    ]));
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_TIMEOUT => 50,
+        CURLOPT_USERAGENT => 'ORIS-Ranking-App/1.1',
+    ]);
+    $answer = json_decode((string)curl_exec($ch), true);
+    curl_close($ch);
+    if (($answer['Status'] ?? '') !== 'OK') {
+        return false;
+    }
+
+    $rows = [];
+    foreach ((array)($answer['Data'] ?? []) as $item) {
+        $reg = strtoupper(trim((string)($item['RegNo'] ?? '')));
+        $id = (int)($item['UserID'] ?? 0);
+        if ($id > 0 && preg_match('/^[A-Z0-9]{3}\d{4}$/', $reg)) {
+            $rows[$reg] = [$year, $reg, $id, substr($reg, 0, 3)];
+        }
+    }
+
+    $pdo->beginTransaction();
+    try {
+        // Prázdná odpověď nesmí smazat rok, který už je uložený.
+        if ($rows) {
+            $pdo->prepare('DELETE FROM registrations WHERE year = ?')->execute([$year]);
+            foreach (array_chunk($rows, 500) as $chunk) {
+                $values = implode(',', array_fill(0, count($chunk), '(?,?,?,?)'));
+                $pdo->prepare("INSERT INTO registrations (year, reg_no, oris_id, club) VALUES $values")
+                    ->execute(array_merge(...$chunk));
+            }
+        }
+        $pdo->prepare('REPLACE INTO registration_years (year, rows_count, fetched_at) VALUES (?, ?, NOW())')
+            ->execute([$year, count($rows)]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Registration sync error: ' . $e->getMessage());
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Ke každé registračce člověk, kterému patří: 'reg' je jeho poslední registračka a 'years' rok => registračka.
+ * Když registračku měli postupně dva lidé, platí ten poslední. Kdo v registracích není, má jen tu svoji.
+ */
+function findPeople(PDO $pdo, array $regNos): array {
+    $people = [];
+    foreach ($regNos as $reg) {
+        $people[$reg] = ['id' => 0, 'reg' => $reg, 'years' => []];
+    }
+    if (!$regNos || !hasRegistrations($pdo)) {
+        return $people;
+    }
+
+    $marks = implode(',', array_fill(0, count($regNos), '?'));
+    $stmt = $pdo->prepare("SELECT reg_no, oris_id FROM registrations WHERE reg_no IN ($marks) ORDER BY year");
+    $stmt->execute($regNos);
+    $idByReg = array_column($stmt->fetchAll(), 'oris_id', 'reg_no');
+    if (!$idByReg) {
+        return $people;
+    }
+
+    $ids = array_values(array_unique($idByReg));
+    $marks = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = $pdo->prepare("SELECT oris_id, year, reg_no FROM registrations WHERE oris_id IN ($marks) ORDER BY year");
+    $stmt->execute($ids);
+    $yearsById = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $yearsById[$row['oris_id']][(int)$row['year']] = $row['reg_no'];
+    }
+    foreach ($idByReg as $reg => $id) {
+        $people[$reg] = ['id' => (int)$id, 'reg' => end($yearsById[$id]), 'years' => $yearsById[$id]];
+    }
+    return $people;
+}
+
+/** Závodníci z hledání, každý jednou a pod poslední registračkou. */
+function mergeAthletes(PDO $pdo, array $rows): array {
+    $people = findPeople($pdo, array_column($rows, 'reg_no'));
+    $merged = [];
+    foreach ($rows as $row) {
+        $reg = $people[$row['reg_no']]['reg'];
+        $isCurrent = $row['reg_no'] === $reg;
+        $best = min((int)$row['best_rank'], $merged[$reg]['best_rank'] ?? PHP_INT_MAX);
+        if (!isset($merged[$reg]) || $isCurrent) {
+            $merged[$reg] = ['reg_no' => $reg, 'club' => substr($reg, 0, 3)] + $row;
+        }
+        $merged[$reg]['best_rank'] = $best;
+    }
+    return array_values($merged);
+}
+
+/** Registračky, pod kterými může být člověk v žebříčku z daného roku, od nejpravděpodobnější. */
+function regsForYear(array $person, int $year): array {
+    if (isset($person['years'][$year])) {
+        return [$person['years'][$year]];
+    }
+    if (!$person['years']) {
+        return [$person['reg']];
+    }
+    // Rok bez registrace: v žebříčku ještě může být z loňska.
+    $years = $person['years'];
+    uksort($years, fn($a, $b) => [abs($a - $year), $a] <=> [abs($b - $year), $b]);
+    return array_values(array_unique($years));
+}
+
 if ($action === 'types') {
     $types = [];
     foreach (RANKING_TYPES as $id => $type) {
         $types[] = ['id' => $id] + $type;
     }
     echo json_encode(['types' => $types]);
+    exit;
+}
+
+// Stránka si o chybějící roky řekne sama, po jednom na požadavek.
+if ($action === 'registrations') {
+    $missing = missingRegistrationYears($pdo);
+    $synced = false;
+    if ($missing && $pdo->query("SELECT GET_LOCK('rank-graph-registrations', 0)")->fetchColumn()) {
+        $synced = syncRegistrationYear($pdo, $missing[0]);
+        $pdo->query("SELECT RELEASE_LOCK('rank-graph-registrations')");
+    }
+    echo json_encode(['synced' => $synced ? $missing[0] : null, 'remaining' => count($missing) - ($synced ? 1 : 0)]);
     exit;
 }
 
@@ -340,7 +510,7 @@ if ($action === 'search') {
             ORDER BY best_rank ASC, name ASC
         ");
         $stmt->execute([':type_id' => $typeId, ':club' => $club]);
-        echo json_encode(['athletes' => $stmt->fetchAll()]);
+        echo json_encode(['athletes' => mergeAthletes($pdo, $stmt->fetchAll())]);
         exit;
     }
 
@@ -360,7 +530,7 @@ if ($action === 'search') {
         LIMIT 30
     ");
     $stmt->execute([':type_id' => $typeId, ':q1' => $like, ':q2' => $like]);
-    echo json_encode(['athletes' => $stmt->fetchAll()]);
+    echo json_encode(['athletes' => mergeAthletes($pdo, $stmt->fetchAll())]);
     exit;
 }
 
@@ -404,11 +574,17 @@ if ($action === 'top') {
     $stmt->bindValue(':ranking_date', $date, PDO::PARAM_STR);
     $stmt->bindValue(':lim', $limit, PDO::PARAM_INT);
     $stmt->execute();
+    $athletes = $stmt->fetchAll();
+    $people = findPeople($pdo, array_column($athletes, 'reg_no'));
+    foreach ($athletes as &$athlete) {
+        $athlete['reg_no'] = $people[$athlete['reg_no']]['reg'];
+    }
+    unset($athlete);
 
     echo json_encode([
         'date' => $date,
         'gender' => $gender,
-        'athletes' => $stmt->fetchAll(),
+        'athletes' => $athletes,
     ]);
     exit;
 }
@@ -450,52 +626,68 @@ if ($action === 'series') {
         exit;
     }
 
-    $regPlaceholders = implode(',', array_fill(0, count($regNos), '?'));
+    $asked = findPeople($pdo, $regNos);
+    $people = [];
+    foreach ($asked as $reg => $person) {
+        $people[$person['reg']] ??= $person + ['aliases' => []];
+        $people[$person['reg']]['aliases'][] = $reg;
+    }
+
+    $allRegs = [];
+    foreach ($people as $person) {
+        $allRegs = array_merge($allRegs, [$person['reg']], array_values($person['years']));
+    }
+    $allRegs = array_values(array_unique($allRegs));
+    $regPlaceholders = implode(',', array_fill(0, count($allRegs), '?'));
     $datePlaceholders = implode(',', array_fill(0, count($dates), '?'));
 
-    $sql = "
+    $stmt = $pdo->prepare("
         SELECT reg_no, name, ranking_date, rank_pos
         FROM rankings
         WHERE type_id = ?
           AND reg_no IN ($regPlaceholders)
           AND ranking_date IN ($datePlaceholders)
-        ORDER BY ranking_date ASC
-    ";
-
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute(array_merge([$typeId], $regNos, $dates));
-    $rows = $stmt->fetchAll();
-
-    $byAthlete = [];
-    foreach ($regNos as $reg) {
-        $byAthlete[$reg] = [
-            'reg_no' => $reg,
-            'name' => $reg,
-            'points' => array_fill_keys($dates, null),
-        ];
+    ");
+    $stmt->execute(array_merge([$typeId], $allRegs, $dates));
+    $ranks = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $ranks[$row['reg_no']][$row['ranking_date']] = $row;
     }
 
-    foreach ($rows as $row) {
-        $reg = $row['reg_no'];
-        if (isset($byAthlete[$reg])) {
-            $byAthlete[$reg]['name'] = $row['name'];
-            $byAthlete[$reg]['points'][$row['ranking_date']] = (int)$row['rank_pos'];
+    // Stejnou registračku mohl v jiném roce mít někdo jiný, jeho umístění sem nepatří.
+    $owners = [];
+    if (hasRegistrations($pdo)) {
+        $stmt = $pdo->prepare("SELECT year, reg_no, oris_id FROM registrations WHERE reg_no IN ($regPlaceholders)");
+        $stmt->execute($allRegs);
+        foreach ($stmt->fetchAll() as $row) {
+            $owners[$row['reg_no']][(int)$row['year']] = (int)$row['oris_id'];
         }
     }
 
     $series = [];
-    foreach ($byAthlete as $item) {
-        $series[] = [
-            'reg_no' => $item['reg_no'],
-            'name' => $item['name'],
-            'data' => array_values($item['points']),
-        ];
+    foreach ($people as $person) {
+        $item = ['reg_no' => $person['reg'], 'aliases' => $person['aliases'], 'name' => $person['reg'], 'data' => [], 'clubs' => []];
+        foreach ($dates as $date) {
+            $year = (int)substr($date, 0, 4);
+            $row = null;
+            foreach (regsForYear($person, $year) as $reg) {
+                if (isset($ranks[$reg][$date]) && ($owners[$reg][$year] ?? $person['id']) === $person['id']) {
+                    $row = $ranks[$reg][$date];
+                    $item['name'] = $row['name'];
+                    break;
+                }
+            }
+            $item['data'][] = $row ? (int)$row['rank_pos'] : null;
+            $item['clubs'][] = $row ? substr($row['reg_no'], 0, 3) : null;
+        }
+        $series[] = $item;
     }
 
     echo json_encode([
         'dates' => $dates,
         'series' => $series,
         'remaining' => $remaining,
+        'registrations_due' => count(missingRegistrationYears($pdo)) > 0,
     ]);
     exit;
 }
