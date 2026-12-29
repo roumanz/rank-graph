@@ -27,6 +27,7 @@ jobs:
             **/.git*/**
             **/README.md
             **/CHANGELOG.md
+            LICENSE
             **/database.sql
             **/config.example.php
             **/config.php

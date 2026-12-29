@@ -39,3 +39,7 @@ Webová aplikace pro vizualizaci historického vývoje pořadí závodníků v o
 ## Změny
 
 Co kdy přibylo, je v [CHANGELOG.md](CHANGELOG.md).
+
+## Licence
+
+[MIT](LICENSE). Přiložená knihovna Chart.js má vlastní licenci MIT, data o rankingu a registracích patří ORISu.
