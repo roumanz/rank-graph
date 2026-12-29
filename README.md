@@ -6,19 +6,19 @@ Webová aplikace pro vizualizaci historického vývoje pořadí závodníků v o
 
 ## Hlavní funkce
 
-* **Výběr typu rankingu:** lesní ranking (`ranktype=2`) a sprintový ranking (`ranktype=8`), načítané přes ORIS API (`getRankingTypes&sport=1`).
-* **Volba období:** předvolby *Poslední rok* a *Od března 2025* nebo vlastní rozsah *Od – Do* po jednotlivých měsících.
+* **Výběr rankingu:** lesní (`ranktype=2`) a sprintový (`ranktype=8`) od března 2025, standardní (`ranktype=1`) od března 2013 do konce roku 2025. V roce 2025 vycházely souběžně a počítají se jinak, proto se do jedné čáry nespojují.
+* **Volba období:** předvolby *Poslední rok*, *3 roky* a *Celá historie* nebo vlastní rozsah *Od – Do* po jednotlivých měsících.
 * **Vyhledávání závodníků a oddílů:** našeptávač podle jména nebo registračního čísla (např. `TZL8808`) a rychlé načtení členů oddílu podle zkratky (např. `TZL`).
 * **Interaktivní graf (Chart.js):** 1. místo nahoře, logaritmická osa (čelo i stovky míst v jednom grafu), jména přímo u čar, zvýraznění závodníka najetím nebo klepnutím, u smíšeného výběru filtr muži / ženy.
-* **Tabulka:** aktuální pořadí, změna za zvolené období a pořadí po měsících, s řazením.
+* **Tabulka:** aktuální pořadí, změna za zvolené období a pořadí po měsících, s řazením. U období nad dva roky ukazuje konec každé sezony.
 * **Sdílení situace přes URL:** stav zvoleného rankingu, období i vybraných závodníků se ukládá do parametrů URL pro snadné sdílení odkazu.
 
 ## Jak fungují data z ORISu
 
-* Typy rankingů se načítají z ORIS API (`https://oris.ceskyorientak.cz/API/?format=json&method=getRankingTypes&sport=1`).
+* Rankingy a období, ze kterých mají data, jsou v konstantě `RANKING_TYPES` v `api.php`.
 * Měsíční žebříčky se stahují jako CSV export ze středníkem (`;`):
-  `https://oris.ceskyorientak.cz/ranking_export?date=YYYY-MM-DD&sport=1&gender=M|F&ranktype=2|8&csv=1`
-* Stažené měsíční snímky se ukládají do tabulek `ranking_snapshots` a `rankings`, takže se každý měsíc stáhne jen jednou.
+  `https://oris.ceskyorientak.cz/ranking_export?date=YYYY-MM-DD&sport=1&gender=M|F&ranktype=1|2|8&csv=1`
+* Stažené měsíční snímky se ukládají do tabulek `ranking_snapshots` a `rankings`, takže se každý měsíc stáhne jen jednou. Chybějící měsíce se stahují po čtyřech od nejnovějších, stránka si o další řekne sama.
 
 ## Struktura repozitáře
 
@@ -34,3 +34,7 @@ Webová aplikace pro vizualizaci historického vývoje pořadí závodníků v o
 1. Vytvořit tabulky v MySQL podle `database.sql`.
 2. Na hostingu (Wedos, PHP 8.3) připravit soubor `config.php` podle `config.example.php` s přihlašovacími údaji k databázi.
 3. Nastavit FTP secrets v GitHub Actions a pushnout změny do větve `main`.
+
+## Změny
+
+Co kdy přibylo, je v [CHANGELOG.md](CHANGELOG.md).

@@ -7,7 +7,6 @@ const MUTED = '#5c5c5c';
 const GRID = '#e7e7e4';
 const CHART_FONT = '"Bricolage Grotesque", "Segoe UI", sans-serif';
 
-const MIN_RANKING_MONTH = '2025-03';
 const MAX_ATHLETES = 80; // víc jich server najednou nevrátí
 const MONTHS = ['led', 'úno', 'bře', 'dub', 'kvě', 'čvn', 'čvc', 'srp', 'zář', 'říj', 'lis', 'pro'];
 const MONTHS_LONG = ['leden', 'únor', 'březen', 'duben', 'květen', 'červen', 'červenec', 'srpen', 'září', 'říjen', 'listopad', 'prosinec'];
@@ -20,8 +19,9 @@ if (window.Chart) {
 const $ = (id) => document.getElementById(id);
 
 const state = {
+  types: [], // { id, name, from, to }, to je null, dokud ranking vychází
   typeId: null,
-  period: 'lastYear', // 'lastYear' | 'all' | 'custom'
+  period: 'lastYear', // 'lastYear' | 'threeYears' | 'all' | 'custom'
   gender: 'A', // co je v grafu, když jsou vybraní muži i ženy: 'A' | 'M' | 'F'
   athletes: loadSaved(), // { reg_no, name, slot }
   clubMembers: [],
@@ -78,8 +78,14 @@ const monthNow = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 };
-const monthYearAgo = () => `${Number(monthNow().slice(0, 4)) - 1}${monthNow().slice(4)}`;
-const clampMonth = (m) => (!m || m < MIN_RANKING_MONTH ? MIN_RANKING_MONTH : m);
+const yearsBefore = (m, n) => `${Number(m.slice(0, 4)) - n}${m.slice(4)}`;
+const currentType = () => state.types.find((t) => String(t.id) === state.typeId);
+const minMonth = () => currentType().from;
+const maxMonth = () => currentType().to ?? monthNow();
+const clampMonth = (m) => (m < minMonth() ? minMonth() : m > maxMonth() ? maxMonth() : m);
+/** Nad dva roky se graf i tabulka přepnou z měsíců na sezony. */
+const isLong = () => state.months.length > 24;
+const newYear = (i) => i === 0 || state.months[i].slice(0, 4) !== state.months[i - 1].slice(0, 4);
 const monthShort = (m) => MONTHS[Number(m.slice(5, 7)) - 1];
 const monthLong = (m) => `${MONTHS_LONG[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
@@ -275,11 +281,10 @@ $('btnClearAll').addEventListener('click', () => setAthletes([]));
 /* ---------- Ranking, období, odkaz ---------- */
 
 function getRange() {
-  if (state.period === 'all') return { from: MIN_RANKING_MONTH, to: monthNow() };
-  if (state.period === 'custom') {
-    return { from: clampMonth($('dateFrom').value), to: clampMonth($('dateTo').value || monthNow()) };
-  }
-  return { from: clampMonth(monthYearAgo()), to: monthNow() };
+  const to = maxMonth();
+  if (state.period === 'all') return { from: minMonth(), to };
+  if (state.period === 'custom') return { from: $('dateFrom').value, to: $('dateTo').value };
+  return { from: clampMonth(yearsBefore(to, state.period === 'threeYears' ? 3 : 1)), to };
 }
 
 function setPeriod(period) {
@@ -297,19 +302,34 @@ document.querySelectorAll('[data-period]').forEach((b) => b.addEventListener('cl
 }));
 
 $('dateFrom').addEventListener('change', () => {
-  $('dateFrom').value = clampMonth($('dateFrom').value);
+  $('dateFrom').value = clampMonth($('dateFrom').value || minMonth());
   if ($('dateFrom').value > $('dateTo').value) $('dateTo').value = $('dateFrom').value;
   refresh();
 });
 $('dateTo').addEventListener('change', () => {
-  $('dateTo').value = clampMonth($('dateTo').value);
+  $('dateTo').value = clampMonth($('dateTo').value || maxMonth());
   if ($('dateTo').value < $('dateFrom').value) $('dateFrom').value = $('dateTo').value;
   refresh();
 });
 
+/** Přizpůsobí výběr období tomu, z jakých let ranking je. */
+function applyType() {
+  $('dateFrom').min = $('dateTo').min = minMonth();
+  $('dateFrom').max = $('dateTo').max = maxMonth();
+  $('dateFrom').value = clampMonth($('dateFrom').value || yearsBefore(maxMonth(), 1));
+  $('dateTo').value = clampMonth($('dateTo').value || maxMonth());
+  if ($('dateFrom').value >= $('dateTo').value) $('dateFrom').value = minMonth();
+  // Tři roky mají smysl, jen když jich ranking tolik má.
+  const long = yearsBefore(maxMonth(), 3) > minMonth();
+  document.querySelector('[data-period="threeYears"]').classList.toggle('hidden', !long);
+  if (!long && state.period === 'threeYears') setPeriod('all');
+}
+
 $('rankingType').addEventListener('change', () => {
   state.typeId = $('rankingType').value;
   $('clubMembersBox').classList.add('hidden'); // členové se liší podle rankingu
+  applyType();
+  if (currentType().to) setPeriod('all'); // u ukončeného rankingu jde hlavně o historii
   refresh();
 });
 
@@ -336,13 +356,11 @@ function readUrl() {
   const params = new URLSearchParams(window.location.search);
   const isMonth = (v) => /^\d{4}-\d{2}/.test(v || '');
 
-  $('dateFrom').min = $('dateTo').min = MIN_RANKING_MONTH;
-  $('dateFrom').value = clampMonth(isMonth(params.get('from')) ? params.get('from').slice(0, 7) : monthYearAgo());
-  $('dateTo').value = clampMonth(isMonth(params.get('to')) ? params.get('to').slice(0, 7) : monthNow());
-  if ($('dateFrom').value > $('dateTo').value) $('dateTo').value = $('dateFrom').value;
+  if (isMonth(params.get('from'))) $('dateFrom').value = params.get('from').slice(0, 7);
+  if (isMonth(params.get('to'))) $('dateTo').value = params.get('to').slice(0, 7);
 
   const period = params.get('period');
-  if (['lastYear', 'all', 'custom'].includes(period)) setPeriod(period);
+  if (['lastYear', 'threeYears', 'all', 'custom'].includes(period)) setPeriod(period);
   else setPeriod(params.has('from') || params.has('to') ? 'custom' : 'lastYear');
 
   if (params.has('regs')) {
@@ -365,14 +383,18 @@ $('btnShareLink').addEventListener('click', async () => {
 async function loadTypes() {
   const wanted = new URLSearchParams(window.location.search).get('type');
   const { types = [] } = await api({ action: 'types' });
+  state.types = types;
   $('rankingType').innerHTML = types.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('');
-  state.typeId = String((types.find((t) => String(t.id) === wanted) || types[0] || { id: 2 }).id);
+  state.typeId = String((types.find((t) => String(t.id) === wanted) || types[0]).id);
   $('rankingType').value = state.typeId;
+  applyType();
 }
 
 /* ---------- Načtení a vykreslení ---------- */
 
-async function refresh() {
+/** @param {number} waits kolikrát po sobě se zbývající měsíce nehnuly */
+async function refresh(waits = 0, lastRemaining = Infinity) {
+  const first = lastRemaining === Infinity;
   const thisLoad = ++state.chartLoadId;
   window.history.replaceState(null, '', shareUrl());
 
@@ -385,8 +407,8 @@ async function refresh() {
   }
 
   const { from, to } = getRange();
-  $('results').classList.add('loading');
-  const slow = setTimeout(() => showStatus('Načítám. Když měsíc ještě nemám uložený, stahuji ho z ORISu…'), 800);
+  if (first) $('results').classList.add('loading');
+  const slow = setTimeout(() => { if (first) showStatus('Načítám…'); }, 800);
 
   try {
     const data = await api({
@@ -398,7 +420,15 @@ async function refresh() {
       showStatus(data.error);
       return;
     }
-    showStatus('');
+    // Chybějící měsíce stahuje server po částech, graf se mezitím doplňuje.
+    const left = data.remaining || 0;
+    const stuck = left < lastRemaining ? 0 : waits + 1;
+    if (left && stuck < 5) {
+      showStatus(`Stahuji starší žebříčky z ORISu, ještě chybí ${left}. Příště už budou hned.`);
+      setTimeout(() => { if (thisLoad === state.chartLoadId) refresh(stuck, left); }, 1500);
+    } else {
+      showStatus(left ? 'ORIS teď některé měsíce neposílá, zkuste to prosím později.' : '');
+    }
     state.months = (data.dates || []).map((d) => d.slice(0, 7));
 
     const byReg = new Map((data.series || []).map((s) => [s.reg_no, s]));
@@ -501,7 +531,17 @@ function changeCell(change) {
     : `<span class="down">▼ ${-change}</span>`;
 }
 
+/** Při delším období by tabulka měla přes sto sloupců, stačí konec každé sezony. */
+function tableColumns() {
+  const all = state.months.map((m, i) => ({ i, text: `${monthShort(m)}${newYear(i) ? ` ${m.slice(0, 4)}` : ''}` }));
+  if (!isLong()) return all;
+  return all.filter(({ i }) => i === all.length - 1 || newYear(i + 1))
+    .map(({ i }) => ({ i, text: state.months[i].slice(0, 4) }));
+}
+
 function renderTable(list) {
+  const columns = tableColumns();
+  $('tableTitle').textContent = isLong() ? 'Umístění na konci sezony' : 'Umístění po měsících';
   const { key, dir } = state.sort;
   const sorted = [...list].sort((a, b) => {
     if (key === 'name') {
@@ -513,8 +553,8 @@ function renderTable(list) {
   });
   const head = (k, text) => `<th aria-sort="${key === k ? (dir > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" data-sort="${k}">${text}</button></th>`;
 
-  $('tableHead').innerHTML = `<tr>${head('name', 'Závodník')}${head('now', 'Teď')}${head('change', 'Změna')}
-    ${state.months.map((m, i) => `<th class="month">${monthShort(m)}${i === 0 || m.slice(0, 4) !== state.months[i - 1].slice(0, 4) ? ` ${m.slice(0, 4)}` : ''}</th>`).join('')}
+  $('tableHead').innerHTML = `<tr>${head('name', 'Závodník')}${head('now', currentType().to ? 'Naposledy' : 'Teď')}${head('change', 'Změna')}
+    ${columns.map((c) => `<th class="month">${c.text}</th>`).join('')}
     <th><span class="sr-only">Odebrat</span></th></tr>`;
 
   $('tableBody').innerHTML = sorted.map((s) => `
@@ -522,7 +562,7 @@ function renderTable(list) {
       <td><button type="button" class="row-name" title="Zvýraznit v grafu"><span class="color-dot" style="background:${s.color}"></span><span>${escapeHtml(s.name)}</span> <small>${escapeHtml(s.reg)}</small></button></td>
       <td class="now">${s.now === null ? '–' : `${s.now}.`}</td>
       <td>${changeCell(s.change)}</td>
-      ${s.ranks.map((r) => `<td class="month">${r === null ? '–' : `${r}.`}</td>`).join('')}
+      ${columns.map(({ i }) => `<td class="month">${s.ranks[i] === null ? '–' : `${s.ranks[i]}.`}</td>`).join('')}
       <td class="last"><button type="button" class="remove" aria-label="Odebrat: ${escapeHtml(s.name)}" title="Odebrat">×</button></td>
     </tr>`).join('');
 }
@@ -568,9 +608,9 @@ const labelsPlugin = {
 
   beforeDatasetsDraw({ ctx, chartArea, scales }) {
     ctx.save();
-    ctx.strokeStyle = '#b9b9b3';
-    state.months.forEach((m, i) => {
-      if (!i || m.slice(0, 4) === state.months[i - 1].slice(0, 4)) return;
+    ctx.strokeStyle = isLong() ? GRID : '#b9b9b3';
+    state.months.forEach((_, i) => {
+      if (!i || !newYear(i)) return;
       const x = Math.round((scales.x.getPixelForValue(i - 1) + scales.x.getPixelForValue(i)) / 2) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, chartArea.top);
@@ -590,7 +630,7 @@ const labelsPlugin = {
       if (last === -1) return null;
       const point = chart.getDatasetMeta(i).data[last];
       // Kdo už v rankingu není, má u jména měsíc posledního umístění.
-      const until = last < state.months.length - 1 ? ` (${monthShort(state.months[last])})` : '';
+      const until = last < state.months.length - 1 ? ` (${isLong() ? state.months[last].slice(0, 4) : monthShort(state.months[last])})` : '';
       return { s: ds.series, text: `${ds.series.ranks[last]}. ${shortName(ds.series.name)}${until}`, x: point.x, y: point.y, active: ds.series.reg === active };
     }).filter(Boolean);
 
@@ -632,10 +672,11 @@ const labelsPlugin = {
     ctx.fillStyle = INK;
     chart.data.datasets.forEach((ds, i) => {
       if (ds.series.reg !== active && chart.data.datasets.length > 1) return;
+      const gap = isLong() ? 60 : 26;
       let lastX = -Infinity;
       chart.getDatasetMeta(i).data.forEach((pt, j) => {
         const rank = ds.series.ranks[j];
-        if (rank === null || pt.x - lastX < 26) return;
+        if (rank === null || pt.x - lastX < gap) return;
         lastX = pt.x;
         ctx.textAlign = j ? 'center' : 'left'; // první číslo by lezlo do osy
         const y = pt.y - 14 < chartArea.top - 12 ? pt.y + 15 : pt.y - 14;
@@ -687,7 +728,7 @@ function renderChart(list) {
           borderColor: ink,
           backgroundColor: ink,
           borderWidth: (c) => (isActive(c) ? 4 : 2),
-          pointRadius: (c) => (isActive(c) ? 5 : c.dataset.series.color === GRAY ? 0 : 3),
+          pointRadius: (c) => (isLong() ? 0 : isActive(c) ? 5 : c.dataset.series.color === GRAY ? 0 : 3),
           pointHoverRadius: 6,
           pointHitRadius: 12,
           tension: 0,
@@ -712,13 +753,18 @@ function renderChart(list) {
         x: {
           grid: { display: false },
           border: { color: '#c2c2bc' },
+          afterBuildTicks: (scale) => {
+            // Rok 2020 měl jen dva žebříčky, jeho popisek by se překrýval s dalším rokem.
+            const short = (i) => [1, 2, 3].some((d) => i + d < state.months.length && newYear(i + d));
+            if (isLong()) scale.ticks = scale.ticks.filter((t) => newYear(t.value) && !short(t.value));
+          },
           ticks: {
             maxRotation: 0,
-            autoSkipPadding: 8,
-            callback: (_, i) => {
-              const m = state.months[i];
-              const newYear = i === 0 || m.slice(0, 4) !== state.months[i - 1].slice(0, 4);
-              return newYear ? [monthShort(m), m.slice(0, 4)] : monthShort(m);
+            autoSkipPadding: 14,
+            callback: (value) => {
+              const m = state.months[value];
+              if (isLong()) return m.slice(0, 4);
+              return newYear(value) ? [monthShort(m), m.slice(0, 4)] : monthShort(m);
             },
           },
         },

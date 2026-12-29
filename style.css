@@ -123,7 +123,8 @@ header .btn-secondary:hover { background: #fff; }
   .control-group, .club-box input, #rankingType { width: 100%; }
   .control-group.grow { flex-basis: auto; }
   .top-buttons .btn-outline { flex: 1; }
-  .btn-toggle { padding-inline: .55rem; font-size: .92rem; }
+  .period-toggle { display: flex; width: 100%; }
+  .btn-toggle { flex: 1 1 auto; padding-inline: .3rem; font-size: .9rem; }
   .chart-wrapper { height: 26rem; }
   .row-name { text-align: left; white-space: normal; }
   .row-name small { display: none; }

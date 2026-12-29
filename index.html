@@ -5,9 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Vývoj rankingu v orientačním běhu</title>
   <meta name="description" content="Graf vývoje pořadí závodníků v rankingu ORIS měsíc po měsíci.">
+  <link rel="icon" href="favicon.ico" sizes="32x32">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400..800&amp;display=swap">
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
   <script src="vendor/chart.js-4.4.3/chart.umd.js"></script>
 </head>
 <body>
@@ -84,7 +87,8 @@
           <select id="rankingType" aria-label="Typ rankingu"><option value="">Načítám…</option></select>
           <div class="period-toggle" role="group" aria-label="Období">
             <button type="button" class="btn-toggle" data-period="lastYear">Poslední rok</button>
-            <button type="button" class="btn-toggle" data-period="all">Od března 2025</button>
+            <button type="button" class="btn-toggle hidden" data-period="threeYears">3 roky</button>
+            <button type="button" class="btn-toggle" data-period="all">Celá historie</button>
             <button type="button" class="btn-toggle" data-period="custom">Vlastní</button>
           </div>
           <div class="custom-dates hidden" id="customDatesBox">
@@ -109,7 +113,7 @@
 
       <section class="chart-card" id="tableCard">
         <div class="table-header">
-          <h2>Umístění po měsících</h2>
+          <h2 id="tableTitle">Umístění po měsících</h2>
           <button type="button" id="btnClearAll" class="btn-link">Vymazat celý výběr</button>
         </div>
         <div class="table-responsive">
@@ -122,6 +126,6 @@
     </div>
   </main>
 
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

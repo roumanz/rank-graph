@@ -10,11 +10,18 @@ if (!file_exists(__DIR__ . '/config.php')) {
 
 require_once __DIR__ . '/config.php';
 
-if (!defined('ORIS_API_URL')) {
-    define('ORIS_API_URL', 'https://oris.ceskyorientak.cz/API/');
-}
+/**
+ * Žebříčky z ORISu a období, ze kterého v nich jsou data. Standardní ranking v roce 2025 běžel
+ * souběžně s dnešními a počítal se jinak, proto na ně nenavazuje.
+ */
+const RANKING_TYPES = [
+    2 => ['name' => 'Lesní ranking (od roku 2025)', 'from' => '2025-03', 'to' => null],
+    8 => ['name' => 'Sprintový ranking (od roku 2025)', 'from' => '2025-03', 'to' => null],
+    1 => ['name' => 'Standardní ranking (2013–2025)', 'from' => '2013-03', 'to' => '2025-12'],
+];
 
-const MIN_RANKING_START_DATE = '2025-03-01';
+/** Měsíce uložené dřív mohou mít špatné pořadí závodníka, který je v obou žebříčcích, stáhnou se znovu. */
+const STORED_VALID_FROM = '2026-12-29 14:00:00';
 
 try {
     $pdo = new PDO(
@@ -36,15 +43,8 @@ try {
 
 $action = $_GET['action'] ?? '';
 
-function normalizeTypeId(PDO $pdo, int $rawTypeId): int {
-    $stmt = $pdo->query("SELECT id FROM ranking_types ORDER BY id ASC");
-    $validIds = array_map('intval', array_column($stmt->fetchAll(), 'id'));
-
-    if (!empty($validIds)) {
-        return in_array($rawTypeId, $validIds, true) ? $rawTypeId : $validIds[0];
-    }
-
-    return in_array($rawTypeId, [2, 8], true) ? $rawTypeId : 2;
+function normalizeTypeId(int $rawTypeId): int {
+    return isset(RANKING_TYPES[$rawTypeId]) ? $rawTypeId : 2;
 }
 
 function normalizeYearMonthOrDate(string $val, string $fallback): string {
@@ -61,7 +61,8 @@ function normalizeYearMonthOrDate(string $val, string $fallback): string {
     return $fallback;
 }
 
-function fetchCsvForGender(string $date, int $rankType, string $gender): array {
+/** Prázdné pole znamená, že ORIS k datu nic nemá, null, že neodpověděl. */
+function fetchCsvForGender(string $date, int $rankType, string $gender): ?array {
     if (!in_array($gender, ['M', 'F'], true)) {
         return [];
     }
@@ -90,7 +91,7 @@ function fetchCsvForGender(string $date, int $rankType, string $gender): array {
     curl_close($ch);
 
     if ($raw === false || $code !== 200 || trim($raw) === '') {
-        return [];
+        return null;
     }
 
     if (function_exists('mb_check_encoding') && !mb_check_encoding($raw, 'UTF-8')) {
@@ -174,7 +175,8 @@ function publishedDates(int $typeId): array {
     }
 
     preg_match_all('/^\d{4}-\d{2}-\d{2}$/m', $cached, $dates);
-    $dates = array_filter($dates[0], fn($d) => $d >= MIN_RANKING_START_DATE);
+    ['from' => $from, 'to' => $to] = RANKING_TYPES[$typeId];
+    $dates = array_filter($dates[0], fn($d) => substr($d, 0, 7) >= $from && ($to === null || substr($d, 0, 7) <= $to));
     sort($dates);
     return $dates;
 }
@@ -194,26 +196,50 @@ function datesInRange(array $published, string $from, string $to): array {
     return array_values($byMonth);
 }
 
-function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
+/** Data, která v databázi chybí nebo ještě nemusí být konečná. */
+function missingDates(PDO $pdo, int $typeId, array $dates): array {
     if (empty($dates)) {
-        return 0;
+        return [];
     }
 
     $placeholders = implode(',', array_fill(0, count($dates), '?'));
-    // Znovu se stahují prázdné měsíce a ty uložené dřív než 10 dní po datu rankingu, protože nemusely
-    // být konečné. Obnova probíhá nejvýš jednou za 12 hodin.
+    // Znovu se stahují měsíce uložené dřív než 10 dní po datu rankingu, protože nemusely být konečné,
+    // a prázdné měsíce, dokud nejsou starší než 60 dní. Obnova probíhá nejvýš jednou za 12 hodin.
     $stmt = $pdo->prepare("
         SELECT ranking_date FROM ranking_snapshots
         WHERE type_id = ? AND ranking_date IN ($placeholders)
-          AND rows_count > 0
+          AND (rows_count > 0 OR ranking_date < NOW() - INTERVAL 60 DAY)
           AND (fetched_at >= ranking_date + INTERVAL 11 DAY OR fetched_at > NOW() - INTERVAL 12 HOUR)
+          AND fetched_at >= ?
     ");
-    $stmt->execute(array_merge([$typeId], $dates));
-    $existing = array_column($stmt->fetchAll(), 'ranking_date');
+    $stmt->execute(array_merge([$typeId], $dates, [STORED_VALID_FROM]));
+    return array_values(array_diff($dates, array_column($stmt->fetchAll(), 'ranking_date')));
+}
 
-    $missing = array_values(array_diff($dates, $existing));
+/**
+ * Kdo je v žebříčku mužů i žen (závodil v obou kategoriích), patří do toho podle registračky:
+ * ženy mají poslední dvojčíslí od 50.
+ */
+function mergeGenders(array $rowsM, array $rowsF): array {
+    $byReg = array_column($rowsM, null, 'reg_no');
+    foreach ($rowsF as $row) {
+        $isWoman = (int)substr($row['reg_no'], -2) >= 50;
+        if ($isWoman || !isset($byReg[$row['reg_no']])) {
+            $byReg[$row['reg_no']] = $row;
+        }
+    }
+    return array_values($byReg);
+}
+
+/** Stáhne nejvýš $limit chybějících měsíců a vrátí, kolik jich uložil. */
+function syncDates(PDO $pdo, int $typeId, array $dates, int $limit): int {
+    $missing = missingDates($pdo, $typeId, $dates);
+    // Když už stahuje jiný návštěvník, druhé stahování by ORIS jen zatěžovalo.
+    if (empty($missing) || !$pdo->query("SELECT GET_LOCK('rank-graph-sync', 0)")->fetchColumn()) {
+        return 0;
+    }
+
     $synced = 0;
-
     $delRows = $pdo->prepare('DELETE FROM rankings WHERE type_id = ? AND ranking_date = ?');
 
     $insRow = $pdo->prepare("
@@ -232,17 +258,17 @@ function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
         ON DUPLICATE KEY UPDATE rows_count = VALUES(rows_count), fetched_at = NOW()
     ");
 
-    foreach ($missing as $date) {
+    foreach (array_reverse($missing) as $date) { // od nejnovějších
         if ($synced >= $limit) {
             break;
         }
 
         $rowsM = fetchCsvForGender($date, $typeId, 'M');
-        $rowsF = $rowsM ? fetchCsvForGender($date, $typeId, 'F') : [];
-        if (!$rowsM || !$rowsF) {
+        $rowsF = $rowsM === null ? null : fetchCsvForGender($date, $typeId, 'F');
+        if ($rowsM === null || $rowsF === null) {
             break; // ORIS neodpovídá, nic se neukládá a zkusí se to příště
         }
-        $all = array_merge($rowsM, $rowsF);
+        $all = mergeGenders($rowsM, $rowsF);
 
         $pdo->beginTransaction();
         try {
@@ -274,35 +300,22 @@ function syncDates(PDO $pdo, int $typeId, array $dates, int $limit = 12): int {
 
         $synced++;
     }
+    $pdo->query("SELECT RELEASE_LOCK('rank-graph-sync')");
 
     return $synced;
 }
 
 if ($action === 'types') {
-    $types = $pdo->query("SELECT id, code, name FROM ranking_types ORDER BY id ASC")->fetchAll();
-    if (empty($types)) {
-        $url = rtrim(ORIS_API_URL, '/') . '/?format=json&method=getRankingTypes&sport=1';
-        $raw = @file_get_contents($url);
-        $data = $raw ? json_decode($raw, true) : null;
-        if (is_array($data) && !empty($data['Data'])) {
-            $ins = $pdo->prepare("INSERT IGNORE INTO ranking_types (id, code, name) VALUES (:id, :code, :name)");
-            foreach ($data['Data'] as $item) {
-                $id = (int)($item['ID'] ?? 0);
-                $name = trim((string)($item['NameCZ'] ?? $item['Name'] ?? ''));
-                if (($id === 2 || $id === 8) && $name !== '') {
-                    $code = ($id === 8) ? 'sprint' : 'forest';
-                    $ins->execute([':id' => $id, ':code' => $code, ':name' => $name]);
-                }
-            }
-            $types = $pdo->query("SELECT id, code, name FROM ranking_types ORDER BY id ASC")->fetchAll();
-        }
+    $types = [];
+    foreach (RANKING_TYPES as $id => $type) {
+        $types[] = ['id' => $id] + $type;
     }
     echo json_encode(['types' => $types]);
     exit;
 }
 
 if ($action === 'search') {
-    $typeId = normalizeTypeId($pdo, (int)($_GET['type_id'] ?? 2));
+    $typeId = normalizeTypeId((int)($_GET['type_id'] ?? 2));
     $q = trim((string)($_GET['q'] ?? ''));
     $club = strtoupper(trim((string)($_GET['club'] ?? '')));
 
@@ -352,7 +365,7 @@ if ($action === 'search') {
 }
 
 if ($action === 'top') {
-    $typeId = normalizeTypeId($pdo, (int)($_GET['type_id'] ?? 2));
+    $typeId = normalizeTypeId((int)($_GET['type_id'] ?? 2));
     $gender = strtoupper(trim((string)($_GET['gender'] ?? 'M')));
     if (!in_array($gender, ['M', 'F'], true)) {
         $gender = 'M';
@@ -401,15 +414,10 @@ if ($action === 'top') {
 }
 
 if ($action === 'series') {
-    $typeId = normalizeTypeId($pdo, (int)($_GET['type_id'] ?? 2));
-    $defaultTo = date('Y-m-01');
-    $defaultFrom = max(MIN_RANKING_START_DATE, date('Y-m-01', strtotime('-1 year')));
-
-    $from = normalizeYearMonthOrDate((string)($_GET['from'] ?? ''), $defaultFrom);
-    $to = normalizeYearMonthOrDate((string)($_GET['to'] ?? ''), $defaultTo);
-    if ($from < MIN_RANKING_START_DATE) {
-        $from = MIN_RANKING_START_DATE;
-    }
+    $typeId = normalizeTypeId((int)($_GET['type_id'] ?? 2));
+    ['from' => $minMonth, 'to' => $maxMonth] = RANKING_TYPES[$typeId];
+    $from = normalizeYearMonthOrDate((string)($_GET['from'] ?? ''), $minMonth . '-01');
+    $to = normalizeYearMonthOrDate((string)($_GET['to'] ?? ''), ($maxMonth ?? date('Y-m')) . '-01');
 
     $regNosRaw = (string)($_GET['reg_nos'] ?? '');
 
@@ -429,13 +437,15 @@ if ($action === 'series') {
         exit;
     }
     $dates = datesInRange($published, $from, $to);
-    $newlySynced = syncDates($pdo, $typeId, $dates, 12);
+    syncDates($pdo, $typeId, $dates, 4);
+    // Delší historie se stahuje po částech, stránka si o další řekne sama.
+    $remaining = count(missingDates($pdo, $typeId, $dates));
 
     if (empty($regNos) || empty($dates)) {
         echo json_encode([
             'dates' => $dates,
             'series' => [],
-            'newly_fetched' => $newlySynced,
+            'remaining' => $remaining,
         ]);
         exit;
     }
@@ -485,7 +495,7 @@ if ($action === 'series') {
     echo json_encode([
         'dates' => $dates,
         'series' => $series,
-        'newly_fetched' => $newlySynced,
+        'remaining' => $remaining,
     ]);
     exit;
 }
