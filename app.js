@@ -34,6 +34,7 @@ const state = {
   searchTimer: null,
   searchLoadId: 0,
   chartLoadId: 0,
+  registrationsAsked: false,
 };
 
 /* ---------- Pomocné funkce ---------- */
@@ -392,6 +393,48 @@ async function loadTypes() {
 
 /* ---------- Načtení a vykreslení ---------- */
 
+/** Po změně oddílu má závodník novou registračku. Server vrací tu poslední a k ní i ty, na které jsme se ptali. */
+function useCurrentRegs(series) {
+  const byAlias = new Map(series.flatMap((s) => s.aliases.map((alias) => [alias, s])));
+  const seen = new Set();
+  state.athletes = state.athletes.filter((a) => {
+    const s = byAlias.get(a.reg_no);
+    if (s) {
+      if (state.pinned === a.reg_no) state.pinned = s.reg_no;
+      a.reg_no = s.reg_no;
+      if (s.name !== s.reg_no) a.name = s.name;
+    }
+    return !seen.has(a.reg_no) && seen.add(a.reg_no);
+  });
+  assignColors();
+  save();
+  updateClubPills();
+  window.history.replaceState(null, '', shareUrl());
+}
+
+/** Doplní na server registrace po letech, když chybí nebo je letošek starší než týden. */
+async function loadRegistrations() {
+  if (state.registrationsAsked) return;
+  state.registrationsAsked = true;
+  try {
+    let changed = false;
+    for (let more = true; more;) {
+      const { synced, remaining } = await api({ action: 'registrations' });
+      changed ||= Boolean(synced);
+      more = Boolean(synced) && remaining > 0;
+    }
+    if (changed) refresh();
+  } catch (_) {
+    // Bez nich graf funguje dál, jen se nespojí čáry po změně oddílu.
+  }
+}
+
+/** Místa v čáře, kde se změnil oddíl. */
+function clubChanges(clubs) {
+  const known = clubs.map((club, i) => ({ club, i })).filter(({ club }) => club);
+  return known.filter(({ club }, k) => k > 0 && club !== known[k - 1].club);
+}
+
 /** @param {number} waits kolikrát po sobě se zbývající měsíce nehnuly */
 async function refresh(waits = 0, lastRemaining = Infinity) {
   const first = lastRemaining === Infinity;
@@ -431,12 +474,8 @@ async function refresh(waits = 0, lastRemaining = Infinity) {
     }
     state.months = (data.dates || []).map((d) => d.slice(0, 7));
 
+    useCurrentRegs(data.series || []);
     const byReg = new Map((data.series || []).map((s) => [s.reg_no, s]));
-    state.athletes.forEach((a) => {
-      const s = byReg.get(a.reg_no);
-      if (a.name === a.reg_no && s?.name) a.name = s.name;
-    });
-    save();
 
     state.series = state.athletes.map((a) => {
       const ranks = byReg.get(a.reg_no)?.data || state.months.map(() => null);
@@ -447,12 +486,15 @@ async function refresh(waits = 0, lastRemaining = Infinity) {
         color: colorOf(a),
         gender: genderOf(a.reg_no),
         ranks,
+        clubs: byReg.get(a.reg_no)?.clubs || [],
+        moves: clubChanges(byReg.get(a.reg_no)?.clubs || []),
         now: ranks[ranks.length - 1] ?? null,
         // Kladná změna = posun nahoru od prvního umístění v období.
         change: known.length > 1 && ranks[ranks.length - 1] !== null ? known[0] - ranks[ranks.length - 1] : null,
       };
     });
     draw();
+    if (data.registrations_due && !left) loadRegistrations();
   } catch (err) {
     if (thisLoad !== state.chartLoadId) return;
     console.error(err);
@@ -484,6 +526,7 @@ function draw() {
 
   renderTable(visible);
   $('tableCard').classList.toggle('hidden', !state.athletes.length);
+  $('moveNote').classList.toggle('hidden', !visible.some((s) => s.moves.length));
   if (!hasData) return;
   try {
     renderChart(visible);
@@ -663,6 +706,31 @@ const labelsPlugin = {
       ctx.fillText(l.text, tx, l.ty, chart.width - tx);
     });
 
+    // Změna oddílu: kroužek na čáře, zkratka nového oddílu jen tam, kde nepřekáží.
+    ctx.textAlign = 'center';
+    chart.data.datasets.forEach((ds, i) => {
+      const isActive = ds.series.reg === active;
+      ds.series.moves.forEach((move) => {
+        const pt = chart.getDatasetMeta(i).data[move.i];
+        ctx.globalAlpha = active && !isActive ? 0.25 : 1;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 5, 0, 2 * Math.PI);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = isActive && ds.series.color === GRAY ? INK : ds.series.color;
+        ctx.stroke();
+        if (!isActive && chart.data.datasets.length > 3) return;
+        const y = pt.y + 17 > chartArea.bottom ? pt.y - 28 : pt.y + 17;
+        ctx.font = `700 11px ${CHART_FONT}`;
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#fff';
+        ctx.fillStyle = INK;
+        ctx.strokeText(move.club, pt.x, y);
+        ctx.fillText(move.club, pt.x, y);
+      });
+    });
+
     // Čísla u bodů jen tam, kde nepřekážejí: u zvýrazněného, nebo když je v grafu jediný.
     ctx.globalAlpha = 1;
     ctx.textAlign = 'center';
@@ -745,7 +813,7 @@ function renderChart(list) {
           displayColors: false,
           callbacks: {
             title: (items) => items[0]?.dataset.series.name ?? '',
-            label: (c) => `${monthLong(state.months[c.dataIndex])}: ${c.dataset.series.ranks[c.dataIndex]}. místo`,
+            label: (c) => `${monthLong(state.months[c.dataIndex])}: ${c.dataset.series.ranks[c.dataIndex]}. místo (${c.dataset.series.clubs[c.dataIndex]})`,
           },
         },
       },
