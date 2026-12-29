@@ -29,10 +29,10 @@ button { cursor: pointer; }
 }
 
 .container { width: min(100% - 2.5rem, 76rem); margin-inline: auto; }
-h1 { margin: 0; font-size: clamp(1.75rem, 4vw, 2.5rem); font-weight: 800; line-height: 1.1; letter-spacing: -.025em; text-wrap: balance; }
-.subtitle { margin: .4rem 0 0; }
+h1 { margin: 0; font-size: clamp(1.6rem, 3.2vw, 2rem); font-weight: 800; line-height: 1.1; letter-spacing: -.025em; text-wrap: balance; }
+.subtitle { margin: .2rem 0 0; }
 header { background: var(--zluta); }
-header .container { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1.5rem 1.4rem; }
+header .container { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; padding-block: .9rem; }
 .share-actions { display: flex; align-items: center; gap: .75rem; }
 #shareFeedback:empty { display: none; }
 main { padding-block: 1.75rem 4rem; }
